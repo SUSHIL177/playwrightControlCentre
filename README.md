@@ -1,3 +1,12 @@
+# Playwright Automation Control Center v1.12.1
+
+## What's New in v1.12.1 (KPI de-clutter · hover-only column counts)
+
+1. **KPI cards cleaned of badge tags**: the LATEST chips and the IN SCOPE totals rail are removed from all six tiles (the active time scope lives solely in the Execution Scope toolbar). Tiles are a clean `flex items-center justify-between gap-2` layout with `truncate whitespace-nowrap` labels (`text-xs text-slate-400`) and unclippable tabular numerals (`text-xl font-bold text-white tabular-nums whitespace-nowrap`) — every label and figure fully readable at any width, verified at 1280px and 1920px. The `N runs` counter badge is likewise removed from the filter bar.
+2. **Batch Execution History is hover-only again**: all `<LabelList>` components removed from the Passed/Failed/Flaky columns. Hovering any batch now surfaces a rich styled tooltip with the exact breakdown — Passed · Failed · Flaky · Skipped · Total · wall-clock Duration · Pass rate — nothing printed on or over the pillars.
+
+Verification (all passing): `npm run typecheck`, `npm run build`, `node scripts/verify/ui-smoke.js` (77 checks), `node scripts/verify/framework-audit.js`, `node scripts/verify/run-health.js`, `node scripts/verify/healing-e2e.js`.
+
 # Playwright Automation Control Center v1.12.0
 
 ## What's New in v1.12.0 (compact, executive-density dashboard refinement)
