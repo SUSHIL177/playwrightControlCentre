@@ -343,7 +343,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Dashboard mounts by default', /Execution Trend|Dashboard/i.test(bodyText()));
   check('Dashboard formats RUN-0007 batch as Run #7', bodyText().includes('Run #7'));
   check('AI root-cause toggle renders', /AI Root-Cause/i.test(bodyText()));
-  check('KPI tiles render LATEST & IN SCOPE figures', bodyText().includes('LATEST') && bodyText().includes('IN SCOPE'));
+  check('KPI tiles render all six metrics with full labels', ['Discovered Tests','Pass Rate','Total Passed','Total Failed','Flaky / Skipped','Avg Duration'].every((t) => bodyText().includes(t)));
   check('KPI pass-rate ring renders with live percentage', /Pass Rate/i.test(bodyText()));
   check('Execution Scope toolbar renders (Latest Run default)', bodyText().includes('Latest Run (1)') && bodyText().includes('Last 5 Runs') && bodyText().includes('Last 15 Runs') && bodyText().includes('All Runs'));
   check('Browser filter renders Chromium/Firefox/WebKit', ['Chromium', 'Firefox', 'WebKit'].every((t) => bodyText().includes(t)));

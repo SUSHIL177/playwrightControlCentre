@@ -144,6 +144,42 @@ const ChartTooltip: React.FC<any> = ({ active, payload, label }) => {
   );
 };
 
+/** Rich hover tooltip for the Batch Execution History columns — full exact breakdown. */
+const ColumnTooltip: React.FC<any> = ({ active, payload }) => {
+  if (!active || !payload?.length) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+  const passPct = row.total > 0 ? Math.round((row.passed / row.total) * 100) : 0;
+  const line = (color: string, label: string, value: number) => (
+    <div className="flex items-center gap-2 text-slate-300 leading-5">
+      <span className="w-2 h-2 rounded-[3px] shrink-0" style={{ backgroundColor: color }} />
+      <span className="text-slate-400">{label}</span>
+      <span className="ml-auto tabular-nums text-slate-100 pl-4">{value.toLocaleString()}</span>
+    </div>
+  );
+  return (
+    <div className="rounded-lg border border-pw-border bg-slate-950/95 backdrop-blur px-3 py-2 text-[11px] shadow-2xl min-w-[168px]">
+      <div className="font-semibold text-slate-100 mb-1 whitespace-nowrap">{row.fullLabel}</div>
+      {line('#34d399', 'Passed', row.passed)}
+      {line('#fb7185', 'Failed', row.failed)}
+      {line('#fcd34d', 'Flaky', row.flaky)}
+      {line('#64748b', 'Skipped', row.skipped)}
+      <div className="my-1 border-t border-white/10" />
+      {line('#e2e8f0', 'Total', row.total)}
+      <div className="flex items-center gap-2 text-slate-300 leading-5">
+        <span className="w-2 h-2 rounded-[3px] shrink-0 bg-slate-700" />
+        <span className="text-slate-400">Duration</span>
+        <span className="ml-auto tabular-nums text-slate-100 pl-4">{row.durationMs != null ? formatMinutes(row.durationMs) : '—'}</span>
+      </div>
+      <div className="flex items-center gap-2 text-slate-300 leading-5">
+        <span className="w-2 h-2 rounded-[3px] shrink-0 bg-sky-500" />
+        <span className="text-slate-400">Pass rate</span>
+        <span className="ml-auto tabular-nums text-sky-300 pl-4">{passPct}%</span>
+      </div>
+    </div>
+  );
+};
+
 const PulseDot: React.FC<any> = ({ cx, cy, stroke }) => {
   if (cx == null || cy == null) return <g />;
   return (
@@ -287,12 +323,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   // ── Scoped KPIs ───────────────────────────────────────────────────────────
   const totalExecuted = filteredBatches.reduce((s, b) => s + b.totalTests, 0);
-  const totalPassed = filteredBatches.reduce((s, b) => s + b.passed, 0);
-  const totalFailed = filteredBatches.reduce((s, b) => s + b.failed, 0);
-  const totalSkipped = filteredBatches.reduce((s, b) => s + b.skipped, 0);
-  const totalFlaky = filteredBatches.reduce((s, b) => s + b.flaky, 0);
-  const passRate = totalExecuted > 0 ? Math.round((totalPassed / totalExecuted) * 100) : 0;
-  const avgDurationMs = filteredBatches.length > 0 ? filteredBatches.reduce((s, b) => s + b.durationMs, 0) / filteredBatches.length : 0;
 
   const latestPassed = latest?.passed ?? 0;
   const latestFailed = latest?.failed ?? 0;
@@ -301,7 +331,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const latestTotal = latest?.totalTests ?? 0;
   const latestPassRate = latest && latest.totalTests > 0 ? Math.round((latest.passed / latest.totalTests) * 100) : 0;
   const latestDurationMin = latest ? toMinutes(latest.durationMs, 1) : 0;
-  const avgDurationMin = avgDurationMs > 0 ? toMinutes(avgDurationMs, 1) : 0;
 
   const animDiscovered = useCountUp(tests.length);
   const animPassed = useCountUp(latestPassed);
@@ -310,12 +339,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const animFlaky = useCountUp(latestFlaky);
   const animDuration = useCountUp(latestDurationMin);
 
-  const animTotalPassed = useCountUp(totalPassed);
-  const animTotalFailed = useCountUp(totalFailed);
-  const animTotalRate = useCountUp(passRate);
-  const animTotalFlaky = useCountUp(totalFlaky);
-  const animAvgDuration = useCountUp(avgDurationMin);
-  const animExecuted = useCountUp(totalExecuted);
 
   // ── Chart datasets ────────────────────────────────────────────────────────
   const composition = useMemo(() => {
@@ -341,7 +364,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         passed: b.passed,
         failed: b.failed,
         flaky: b.flaky,
+        skipped: b.skipped,
         total: b.totalTests,
+        durationMs: b.durationMs,
       })),
     [chronological]
   );
@@ -587,12 +612,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </select>
         </label>
 
-        {/* Inline filtered-run badge + reset */}
+        {/* Reset chip (only when scope deviates from default) */}
         <div className="ml-auto flex items-center gap-2 shrink-0">
-          <span className="inline-flex items-center gap-1 text-[9px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded-full px-2 py-0.5 tabular-nums">
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-            {filteredBatches.length} run{filteredBatches.length === 1 ? '' : 's'}
-          </span>
           {filtersActive && (
             <button
               onClick={() => {
@@ -662,25 +683,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 pacc-animate-in">
             <KpiTile tone="kpi-tone-sky" label="Discovered Tests" delayMs={0}
               icon={<CheckCircle2 className="w-4 h-4 text-sky-400" />}
-              latestValue={animDiscovered} latestFormat={fmtInt}
-              scopeValue={fmtInt(animExecuted)} scopeCaption="executions" />
-            <KpiPassRateTile latestRate={animRate} scopeRate={animTotalRate} scopeCaption={`${fmtInt(animExecuted)} runs`} delayMs={60} />
+              latestValue={animDiscovered} latestFormat={fmtInt} />
+            <KpiPassRateTile latestRate={animRate} delayMs={60} />
             <KpiTile tone="kpi-tone-emerald" label="Total Passed" delayMs={120}
               icon={<CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-              latestValue={animPassed} latestFormat={fmtInt}
-              scopeValue={fmtInt(animTotalPassed)} scopeCaption={`${filteredBatches.length} run${filteredBatches.length === 1 ? '' : 's'}`} />
+              latestValue={animPassed} latestFormat={fmtInt} />
             <KpiTile tone="kpi-tone-rose" label="Total Failed" delayMs={180}
               icon={<AlertTriangle className="w-4 h-4 text-rose-400" />}
-              latestValue={animFailed} latestFormat={fmtInt}
-              scopeValue={fmtInt(animTotalFailed)} scopeCaption={`${filteredBatches.length} run${filteredBatches.length === 1 ? '' : 's'}`} />
+              latestValue={animFailed} latestFormat={fmtInt} />
             <KpiTile tone="kpi-tone-amber" label="Flaky / Skipped" delayMs={240}
               icon={<Activity className="w-4 h-4 text-amber-400" />}
-              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[10px] font-semibold text-slate-500">/{latestSkipped}</span>}
-              scopeValue={fmtInt(animTotalFlaky)} scopeCaption={`${totalSkipped} skipped`} />
+              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[10px] font-semibold text-slate-500">/{latestSkipped}</span>} />
             <KpiTile tone="kpi-tone-indigo" label="Avg Duration" delayMs={300}
               icon={<Clock className="w-4 h-4 text-indigo-400" />}
-              latestValue={animDuration} latestFormat={(v) => fmtFixed(v, 1)} latestSuffix={<span className="text-[9px] font-semibold text-slate-500"> min</span>}
-              scopeValue={`${fmtFixed(animAvgDuration, 1)} min`} scopeCaption="mean per run" />
+              latestValue={animDuration} latestFormat={(v) => fmtFixed(v, 1)} latestSuffix={<span className="text-[9px] font-semibold text-slate-500"> min</span>} />
           </div>
 
           {/* ── Composition bar + history columns ──────────────────────────── */}
@@ -777,20 +793,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
               <div className="h-48 mt-1.5">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={columnData} margin={{ top: 16, right: 4, left: 0, bottom: 0 }} barCategoryGap="30%">
+                  <BarChart data={columnData} margin={{ top: 8, right: 4, left: 0, bottom: 0 }} barCategoryGap="30%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis dataKey="label" stroke="#5b6b83" fontSize={9} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={12} />
                     <YAxis stroke="#475569" fontSize={9} width={22} tickLine={false} axisLine={false} allowDecimals={false} />
-                    <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(148,163,184,0.07)' }} />
-                    <Bar dataKey="passed" name="Passed" stackId="col" fill="url(#histGradPassed)" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                      <LabelList dataKey="passed" position="insideTop" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#052e1f" fontSize={10} fontWeight={800} />
-                    </Bar>
-                    <Bar dataKey="failed" name="Failed" stackId="col" fill="url(#histGradFailed)" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                      <LabelList dataKey="failed" position="insideTop" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#3f0713" fontSize={10} fontWeight={800} />
-                    </Bar>
-                    <Bar dataKey="flaky" name="Flaky" stackId="col" fill="url(#histGradFlaky)" radius={[4, 4, 0, 0]} maxBarSize={44}>
-                      <LabelList dataKey="total" position="top" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#e2e8f0" fontSize={10} fontWeight={800} />
-                    </Bar>
+                    <Tooltip content={<ColumnTooltip />} cursor={{ fill: 'rgba(148,163,184,0.08)' }} />
+                    <Bar dataKey="passed" name="Passed" stackId="col" fill="url(#histGradPassed)" radius={[4, 4, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="failed" name="Failed" stackId="col" fill="url(#histGradFailed)" radius={[4, 4, 0, 0]} maxBarSize={44} />
+                    <Bar dataKey="flaky" name="Flaky" stackId="col" fill="url(#histGradFlaky)" radius={[4, 4, 0, 0]} maxBarSize={44} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1049,11 +1059,9 @@ interface KpiTileProps {
   latestValue: number;
   latestFormat: (v: number) => string;
   latestSuffix?: React.ReactNode;
-  scopeValue: string;
-  scopeCaption: string;
 }
 
-const KpiTile: React.FC<KpiTileProps> = ({ tone, label, icon, delayMs = 0, latestValue, latestFormat, latestSuffix, scopeValue, scopeCaption }) => {
+const KpiTile: React.FC<KpiTileProps> = ({ tone, label, icon, delayMs = 0, latestValue, latestFormat, latestSuffix }) => {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
   const onMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1071,27 +1079,21 @@ const KpiTile: React.FC<KpiTileProps> = ({ tone, label, icon, delayMs = 0, lates
         onMouseMove={onMouseMove}
         onMouseLeave={onMouseLeave}
         role="group"
-        aria-label={`${label}: latest ${latestFormat(latestValue)}, scope ${scopeValue}`}
+        aria-label={`${label}: ${latestFormat(latestValue)}`}
       >
         <div className="kpi-glass h-full">
-          <div className="kpi-face-pad h-full flex items-center gap-2 px-2.5 py-2">
-            <span className="kpi-tile-badge w-8 h-8 shrink-0 rounded-lg border border-white/10 bg-slate-900/60 flex items-center justify-center">
-              {icon}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1">
-                <span className="text-[7px] font-bold uppercase tracking-[0.14em] text-slate-400 truncate">{label}</span>
-                <span className="ml-auto text-[6px] font-extrabold tracking-[0.18em] shrink-0" style={{ color: 'var(--tone-text)' }}>LATEST</span>
+          <div className="kpi-face-pad h-full flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="kpi-tile-badge w-8 h-8 shrink-0 rounded-lg border border-white/10 bg-slate-900/60 flex items-center justify-center">
+                {icon}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs leading-4 text-slate-400 truncate whitespace-nowrap">{label}</div>
+                <div className="text-xl leading-6 font-bold text-white tabular-nums whitespace-nowrap tracking-tight">
+                  {latestFormat(latestValue)}
+                  {latestSuffix}
+                </div>
               </div>
-              <div className="text-xl leading-6 font-extrabold text-white tabular-nums tracking-tight">
-                {latestFormat(latestValue)}
-                {latestSuffix}
-              </div>
-            </div>
-            <div className="shrink-0 text-right border-l border-white/5 pl-2">
-              <div className="text-[6px] font-extrabold tracking-[0.18em] text-slate-500">IN SCOPE</div>
-              <div className="text-[10px] font-bold text-slate-200 tabular-nums leading-3.5 mt-0.5">{scopeValue}</div>
-              <div className="text-[6px] text-slate-600 max-w-[56px] leading-tight truncate" title={scopeCaption}>{scopeCaption}</div>
             </div>
           </div>
         </div>
@@ -1101,10 +1103,8 @@ const KpiTile: React.FC<KpiTileProps> = ({ tone, label, icon, delayMs = 0, lates
 };
 
 /** Pass-rate tile — mini radial arc gauge instead of the icon badge. */
-const KpiPassRateTile: React.FC<{ latestRate: number; scopeRate: number; scopeCaption: string; delayMs?: number }> = ({
+const KpiPassRateTile: React.FC<{ latestRate: number; delayMs?: number }> = ({
   latestRate,
-  scopeRate,
-  scopeCaption,
   delayMs = 0,
 }) => {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
@@ -1127,11 +1127,12 @@ const KpiPassRateTile: React.FC<{ latestRate: number; scopeRate: number; scopeCa
         onMouseMove={onMouseMove}
         onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
         role="group"
-        aria-label={`Pass Rate: latest ${Math.round(latestRate)}%, scope ${Math.round(scopeRate)}%`}
+        aria-label={`Pass Rate: ${Math.round(latestRate)}%`}
       >
         <div className="kpi-glass h-full">
-          <div className="kpi-face-pad h-full flex items-center gap-2 px-2.5 py-2">
-            <svg viewBox="0 0 40 40" className="w-9 h-9 shrink-0" role="img" aria-label={`Pass rate ring ${Math.round(latestRate)}%`}>
+          <div className="kpi-face-pad h-full flex items-center justify-between gap-2 px-3 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <svg viewBox="0 0 40 40" className="w-9 h-9 shrink-0" role="img" aria-label={`Pass rate ring ${Math.round(latestRate)}%`}>
               <g transform="rotate(-90 20 20)">
                 <circle cx="20" cy="20" r={R} fill="none" stroke="#1e293b" strokeWidth="4.5" />
                 <circle
@@ -1146,18 +1147,11 @@ const KpiPassRateTile: React.FC<{ latestRate: number; scopeRate: number; scopeCa
               <text x="20" y="21" textAnchor="middle" dominantBaseline="central" fill="#a7f3d0" fontSize={9.5} fontWeight={800} className="tabular-nums">
                 {Math.round(latestRate)}
               </text>
-            </svg>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1">
-                <span className="text-[7px] font-bold uppercase tracking-[0.14em] text-slate-400 truncate">Pass Rate</span>
-                <span className="ml-auto text-[6px] font-extrabold tracking-[0.18em] text-emerald-300 shrink-0">LATEST</span>
+              </svg>
+              <div className="min-w-0">
+                <div className="text-xs leading-4 text-slate-400 truncate whitespace-nowrap">Pass Rate</div>
+                <div className="text-xl leading-6 font-bold text-white tabular-nums whitespace-nowrap tracking-tight">{Math.round(latestRate)}%</div>
               </div>
-              <div className="text-xl leading-6 font-extrabold text-white tabular-nums tracking-tight">{Math.round(latestRate)}%</div>
-            </div>
-            <div className="shrink-0 text-right border-l border-white/5 pl-2">
-              <div className="text-[6px] font-extrabold tracking-[0.18em] text-slate-500">IN SCOPE</div>
-              <div className="text-[10px] font-bold text-slate-200 tabular-nums leading-3.5 mt-0.5">{Math.round(scopeRate)}%</div>
-              <div className="text-[6px] text-slate-600 max-w-[56px] leading-tight truncate" title={scopeCaption}>{scopeCaption}</div>
             </div>
           </div>
         </div>
