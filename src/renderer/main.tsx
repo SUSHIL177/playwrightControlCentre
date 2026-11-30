@@ -32,6 +32,47 @@ if (!window.pwControlCenter) {
   };
 
   const listeners = new Map<string, Set<(payload: any) => void>>();
+
+  // ── Shared delivery pipeline ────────────────────────────────────────────────
+  // A single cursor (logCursor) + a content-key watermark (lastSeenLogKey) are shared
+  // by BOTH transport paths (SSE push and the 1s polling fallback) so a line is never
+  // delivered twice and never lost — regardless of tunnel/proxy buffering quirks.
+  let logCursor = 0;
+  let lastSeenLogKey = '';
+  /** The run id the bridge has observed — the single source of truth for run transitions. */
+  let lastRunId: string | null = null;
+  let baselined = false;
+  /** Mirrors publish()-observed run state for the poll gate (getter, not a stale copy). */
+  const wasRunningRef = {
+    get current() {
+      return lastRunId !== null;
+    },
+  };
+
+  const entryKey = (e: any) => `${e?.executionId ?? ''}|${e?.timestamp ?? ''}|${e?.stream ?? ''}|${e?.text ?? ''}`;
+  const lastKeyOf = (logs: any[]) => (logs.length ? entryKey(logs[logs.length - 1]) : '');
+
+  const publish = (channel: string, payload: any) => {
+    // Keep the replay cursor/lock-state in lock-step with every delivered event.
+    if (channel === 'exec:log-event') {
+      logCursor += 1;
+      lastSeenLogKey = entryKey(payload);
+    } else if (channel === 'exec:started-event') {
+      lastRunId = payload?.id ?? payload?.executionId ?? null;
+      logCursor = 0; // server buffer was cleared for the new run — everything in it is new
+      lastSeenLogKey = '';
+    } else if (channel === 'exec:completed-event') {
+      lastRunId = null;
+    }
+    listeners.get(channel)?.forEach((fn) => {
+      try {
+        fn(payload);
+      } catch (handlerErr) {
+        console.error(`[ControlCenter] Listener for ${channel} threw:`, handlerErr);
+      }
+    });
+  };
+
   // Browsers joining mid-run must not miss lines emitted during a reconnect blip —
   // on (re)open we re-fetch the authoritative status/log buffer and notify listeners.
   const statusSyncListeners = new Set<(status: any) => void>();
@@ -43,7 +84,8 @@ if (!window.pwControlCenter) {
 
   // Single eager EventSource per tab, created at module load — not lazily per subscriber.
   // Server frames are data-only: `data: {"channel":"exec:log-event","payload":{...}}`.
-  const evtSource = typeof EventSource !== 'undefined' ? new EventSource(`${BRIDGE_URL}/api/events`) : null;
+  const evtSource =
+    typeof EventSource !== 'undefined' ? new EventSource(`${BRIDGE_URL}/api/events`, { withCredentials: false }) : null;
   evtSource?.addEventListener('message', (e: MessageEvent) => {
     let parsed: any = null;
     try {
@@ -55,23 +97,99 @@ if (!window.pwControlCenter) {
     const channel = parsed?.channel;
     const payload = parsed?.payload;
     if (typeof channel === 'string') {
-      listeners.get(channel)?.forEach((fn) => {
-        try {
-          fn(payload);
-        } catch (handlerErr) {
-          console.error(`[ControlCenter] Listener for ${channel} threw:`, handlerErr);
-        }
-      });
+      publish(channel, payload);
     }
   });
   evtSource?.addEventListener('open', () => {
+    console.debug('[ControlCenter] /api/events connected — live event stream open.');
     // (Re)connected — re-sync the lock state + full log buffer so nothing is missed.
     syncActiveStatus();
   });
   evtSource?.addEventListener('error', () => {
     // EventSource auto-reconnects natively; 'open' above re-syncs once it lands.
-    console.warn('[ControlCenter] Live event stream interrupted — reconnecting automatically…');
+    console.debug('[ControlCenter] /api/events interrupted — EventSource is reconnecting automatically…');
   });
+
+  // ── 1-second incremental polling fallback ───────────────────────────────────
+  // Cloudflare Quick Tunnels / corporate proxies / HTTP/2 sometimes hold text/event-stream
+  // chunks back, so SSE can silently stop delivering while fetch() keeps working. Every
+  // second we ask the server for the current buffer and emit ONLY lines we have not
+  // published yet, plus any started/completed transition SSE missed.
+  const pollOnce = async () => {
+    let status: any = null;
+    try {
+      status = await rpc('getActiveExecutionStatus');
+    } catch {
+      return; // transient network/tunnel failure — try again next second
+    }
+    const logs = Array.isArray(status?.logs) ? status.logs : [];
+
+    if (!baselined) {
+      // First poll only establishes the watermark — the app hydrates historical lines itself.
+      baselined = true;
+      logCursor = Math.max(logCursor, logs.length);
+      lastSeenLogKey = lastKeyOf(logs);
+      lastRunId = status?.isRunning ? status?.activeExecutionId ?? null : null;
+      return;
+    }
+
+    // Run transitions — catches idle→run, run→idle and even run→run (back-to-back executions
+    // that began between two polls). SSE-delivered events keep lastRunId in lock-step, so
+    // this only fires for transitions SSE actually dropped.
+    const currentRunId = status?.isRunning ? status?.activeExecutionId ?? null : null;
+    if (currentRunId !== lastRunId) {
+      if (currentRunId !== null) {
+        publish('exec:started-event', {
+          id: currentRunId,
+          executionId: currentRunId,
+          description: status?.description ?? null,
+          startedAt: status?.startedAt ?? null,
+        });
+      } else {
+        publish('exec:completed-event', { id: lastRunId, executionId: lastRunId });
+      }
+      lastRunId = currentRunId;
+    }
+
+    // Emit only lines the SSE path has not delivered yet.
+    if (logs.length > logCursor) {
+      for (const entry of logs.slice(logCursor)) publish('exec:log-event', entry);
+      logCursor = logs.length;
+      lastSeenLogKey = lastKeyOf(logs);
+      return;
+    }
+
+    // 2,000-line cap: the server may have spliced old lines off the buffer, shifting our
+    // watermark. Re-locate lastSeenLogKey and emit whatever tail follows it (usually 1 lookup).
+    if (lastSeenLogKey && logs.length > 0) {
+      let idx = -1;
+      for (let i = logs.length - 1; i >= 0; i--) {
+        if (entryKey(logs[i]) === lastSeenLogKey) {
+          idx = i;
+          break;
+        }
+      }
+      if (idx >= 0 && idx < logs.length - 1) {
+        for (const entry of logs.slice(idx + 1)) publish('exec:log-event', entry);
+        logCursor = logs.length;
+        lastSeenLogKey = lastKeyOf(logs);
+      }
+    }
+  };
+  // The poll doubles as the started/completed safety net — but only spend requests when
+  // someone is actually listening (or a run is in flight). App.tsx registers onExecutionLog /
+  // onExecutionStarted / onExecutionCompleted on mount, so an open dashboard is always covered;
+  // tabs with no subscribers and no run under way stay silent.
+  const shouldPoll = () =>
+    wasRunningRef.current ||
+    (listeners.get('exec:log-event')?.size ?? 0) > 0 ||
+    (listeners.get('exec:started-event')?.size ?? 0) > 0 ||
+    (listeners.get('exec:completed-event')?.size ?? 0) > 0 ||
+    statusSyncListeners.size > 0;
+  const pollTimer = setInterval(() => {
+    if (shouldPoll()) void pollOnce();
+  }, 1000);
+  void pollTimer;
 
   const subscribe = (event: string, cb: (payload: any) => void) => {
     const set = listeners.get(event) || new Set();
