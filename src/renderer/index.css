@@ -231,18 +231,6 @@
     0 0 12px -2px rgba(244, 63, 94, 0.4);
 }
 
-/* Donut slice transition + exploded hover */
-.donut-slice {
-  transition: transform 0.32s cubic-bezier(0.34, 1.45, 0.44, 1), opacity 0.2s ease, filter 0.2s ease;
-  cursor: pointer;
-  transform-origin: center;
-}
-.donut-slice:hover, .donut-slice:focus-visible {
-  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.25));
-  outline: none;
-}
-.donut-slice.dimmed { opacity: 0.35; }
-
 /* Trend pills + chart toggles */
 .telemetry-pill { transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
 .telemetry-pill.active {
@@ -252,21 +240,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kpi-tilt, .donut-slice, .telemetry-pill, .bevel-fill { transition: none !important; }
+  .kpi-tilt, .telemetry-pill, .bevel-fill { transition: none !important; }
   .pacc-halo { animation: none; }
 }
 
-/* Isometric stacked pillar bars (batch history) */
-.iso-pillar {
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), filter 0.28s ease;
-  transform-box: fill-box;
-  cursor: default;
+/* Segmented proportion bar (latest batch composition) */
+.seg-fill {
+  transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 2px rgba(0, 0, 0, 0.3);
 }
-.iso-pillar:hover {
-  transform: translateY(-5px);
-  filter: brightness(1.14) drop-shadow(0 10px 14px rgba(0, 0, 0, 0.5));
+.seg-fill:first-child { border-radius: 9999px 0 0 9999px; }
+.seg-fill:last-child { border-radius: 0 9999px 9999px 0; }
+
+/* v1.12.0 · compact KPI tiles */
+.kpi-tile-badge {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 0 12px -4px var(--tone-glow, rgba(56, 189, 248, 0.4));
 }
-.bevel-fill { transition: width 0.7s cubic-bezier(0.22, 1, 0.36, 1); }
 @media (prefers-reduced-motion: reduce) {
-  .iso-pillar, .bevel-fill { transition: none !important; }
+  .seg-fill { transition: none; }
 }
