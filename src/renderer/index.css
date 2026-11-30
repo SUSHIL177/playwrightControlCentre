@@ -136,3 +136,137 @@
   .pacc-lift:hover { transform: none; }
   .pacc-pulse-dot { animation: none !important; }
 }
+
+/* ── v1.11.0 · Executive 3D telemetry dashboard ────────────────────────────
+   Glassmorphic tilt KPI cards, ambient status backlight, bevel bars,
+   drill-down drawer. Transform/opacity only; fully reduced-motion aware. */
+.kpi-scene { perspective: 1000px; }
+.kpi-tilt {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 0.22s ease-out;
+  will-change: transform;
+}
+.kpi-tilt:hover { transition-duration: 0.08s; }
+
+.kpi-glass {
+  position: relative;
+  border-radius: 0.9rem;
+  border: 1px solid rgba(148, 163, 184, 0.17);
+  background: linear-gradient(152deg, rgba(30, 41, 59, 0.88) 0%, rgba(15, 23, 42, 0.94) 58%, rgba(2, 6, 23, 0.96) 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow:
+    0 22px 48px -18px rgba(2, 6, 23, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+/* Glowing top accent line */
+.kpi-glass::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 6%; right: 6%; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--tone-bright, #38bdf8) 18%, var(--tone-bright, #38bdf8) 82%, transparent);
+  box-shadow: 0 0 14px 1px var(--tone-glow, rgba(56, 189, 248, 0.55));
+  opacity: 0.9;
+  pointer-events: none;
+}
+/* Ambient radial backlight bleeding from the top */
+.kpi-glass::after {
+  content: '';
+  position: absolute;
+  top: -46%; left: 50%;
+  width: 130%; aspect-ratio: 1.6 / 1;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at 50% 0%, var(--tone-glow, rgba(56, 189, 248, 0.28)) 0%, transparent 62%);
+  pointer-events: none;
+}
+.kpi-tone-sky    { --tone-bright: #38bdf8; --tone-deep: #0369a1; --tone-glow: rgba(56, 189, 248, 0.28); --tone-text: #7dd3fc; }
+.kpi-tone-emerald{ --tone-bright: #34d399; --tone-deep: #065f46; --tone-glow: rgba(52, 211, 153, 0.26); --tone-text: #6ee7b7; }
+.kpi-tone-rose   { --tone-bright: #fb7185; --tone-deep: #9f1239; --tone-glow: rgba(251, 113, 133, 0.26); --tone-text: #fda4af; }
+.kpi-tone-amber  { --tone-bright: #fbbf24; --tone-deep: #92400e; --tone-glow: rgba(251, 191, 36, 0.26); --tone-text: #fcd34d; }
+.kpi-tone-indigo { --tone-bright: #a5b4fc; --tone-deep: #3730a3; --tone-glow: rgba(165, 180, 252, 0.26); --tone-text: #c7d2fe; }
+.kpi-face-pad { position: relative; z-index: 1; }
+
+/* Drill-down drawer + backdrop */
+@keyframes pacc-drawer-in {
+  from { transform: translateX(56px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes pacc-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.pacc-drawer-in { animation: pacc-drawer-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.pacc-backdrop-in { animation: pacc-backdrop-in 0.25s ease-out both; }
+
+/* Onboarding empty-state halo */
+@keyframes pacc-halo {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.35), 0 0 46px 4px rgba(56, 189, 248, 0.18); }
+  50% { box-shadow: 0 0 0 14px rgba(56, 189, 248, 0.05), 0 0 72px 10px rgba(56, 189, 248, 0.3); }
+}
+.pacc-halo { animation: pacc-halo 2.6s ease-in-out infinite; }
+
+/* 3D beveled horizontal health bars */
+.bevel-track {
+  background: linear-gradient(180deg, rgba(2, 6, 23, 0.9), rgba(15, 23, 42, 0.75));
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  border-radius: 0.375rem;
+  overflow: hidden;
+}
+.bevel-fill {
+  border-radius: 0.375rem 0 0 0.375rem;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.42),
+    0 0 12px -2px rgba(16, 185, 129, 0.35);
+}
+.bevel-fill-rose {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.42),
+    0 0 12px -2px rgba(244, 63, 94, 0.4);
+}
+
+/* Donut slice transition + exploded hover */
+.donut-slice {
+  transition: transform 0.32s cubic-bezier(0.34, 1.45, 0.44, 1), opacity 0.2s ease, filter 0.2s ease;
+  cursor: pointer;
+  transform-origin: center;
+}
+.donut-slice:hover, .donut-slice:focus-visible {
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.25));
+  outline: none;
+}
+.donut-slice.dimmed { opacity: 0.35; }
+
+/* Trend pills + chart toggles */
+.telemetry-pill { transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
+.telemetry-pill.active {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.45), 0 0 14px -4px rgba(56, 189, 248, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kpi-tilt, .donut-slice, .telemetry-pill, .bevel-fill { transition: none !important; }
+  .pacc-halo { animation: none; }
+}
+
+/* Isometric stacked pillar bars (batch history) */
+.iso-pillar {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), filter 0.28s ease;
+  transform-box: fill-box;
+  cursor: default;
+}
+.iso-pillar:hover {
+  transform: translateY(-5px);
+  filter: brightness(1.14) drop-shadow(0 10px 14px rgba(0, 0, 0, 0.5));
+}
+.bevel-fill { transition: width 0.7s cubic-bezier(0.22, 1, 0.36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .iso-pillar, .bevel-fill { transition: none !important; }
+}
