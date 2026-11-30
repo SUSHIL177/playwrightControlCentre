@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   BrowserType,
   DiscoveredTest,
@@ -137,6 +137,17 @@ export default function App() {
     };
   }, [activeProject, loadProjectData]);
 
+  // Refs keep the one-time event subscription free of stale closures and of
+  // unsubscribe/resubscribe churn (which could drop lines arriving right after exec:started-event).
+  const loadProjectDataRef = useRef(loadProjectData);
+  useEffect(() => {
+    loadProjectDataRef.current = loadProjectData;
+  }, [loadProjectData]);
+  const activeProjectRef = useRef(activeProject);
+  useEffect(() => {
+    activeProjectRef.current = activeProject;
+  }, [activeProject]);
+
   // Mid-run join (link opened during an execution) or SSE reconnect after a tunnel blip:
   // mirror the server's authoritative state — flip EXECUTING, restore the full scrollback
   // captured server-side, and open the terminal dock so the run is visible immediately.
@@ -153,6 +164,7 @@ export default function App() {
 
   useEffect(() => {
     const unsubLog = window.pwControlCenter.onTerminalLog((chunk) => {
+      // Functional update — safe even when chunks arrive in a burst right after exec:started-event.
       setLogs((prev) => [...prev.slice(-2000), chunk]);
     });
     const unsubDone = window.pwControlCenter.onExecutionCompleted(async (completedBatch: ExecutionBatch | undefined) => {
@@ -163,8 +175,9 @@ export default function App() {
       // (ExecutionEngineService auto-analyzes when failed > 0), so failure_analyses is
       // already persisted — this reload picks it up along with batches/tests.
       void completedBatch;
-      if (activeProject) {
-        await loadProjectData(activeProject.id);
+      const currentProject = activeProjectRef.current;
+      if (currentProject) {
+        await loadProjectDataRef.current(currentProject.id);
       }
       // Bump a version counter so analytics modules (Flaky / Cross-Browser / Performance /
       // Scheduler) re-fetch their telemetry instead of showing stale, mount-time data.
@@ -191,7 +204,8 @@ export default function App() {
       unsubStarted();
       unsubscribeStatusSync?.();
     };
-  }, [activeProject, loadProjectData, applyActiveStatus]);
+    // Registered once per mount — callbacks read refs, never stale state.
+  }, [applyActiveStatus]);
 
   const handleStartExecution = async (opts: any) => {
     if (!activeProject) return;

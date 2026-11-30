@@ -112,6 +112,10 @@ class LocalBridgeServer {
             }
         }
     }
+    /** Alias matching the shared name used across services. */
+    broadcastEvent(channel, payload) {
+        this.broadcast(channel, payload);
+    }
     serveStaticFile(res, root, urlPath, cacheImmutable, extraHeaders = {}) {
         const rel = urlPath.replace(/^\/+/, '');
         const target = rel ? safeResolve(root, rel) : null;
