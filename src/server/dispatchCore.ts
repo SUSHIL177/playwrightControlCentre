@@ -12,6 +12,7 @@ import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
 import { frameworkAuditService } from '../main/services/FrameworkAuditService';
+import { publicTunnelService } from '../main/services/PublicTunnelService';
 import { DesktopOnlyError } from '../main/platform/runtime';
 import { reposRoot, tenantContext } from '../main/platform/tenant';
 import { GitImportRequest } from '../shared/types';
@@ -127,11 +128,30 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return executionService.startExecution(args[0], hooks.getMainWindow(), hooks.emitEvent);
       case 'stopExecution':
         return executionService.stopExecution();
-      case 'getActiveExecutionStatus':
+      case 'getActiveExecutionStatus': {
+        const meta = executionService.getActiveRunMeta();
         return {
           isRunning: executionService.isRunning(),
           activeExecutionId: executionService.getActiveExecutionId(),
+          description: meta?.description ?? null,
+          startedAt: meta?.startedAt ?? null,
         };
+      }
+      case 'startPublicShare': {
+        if (hooks.isWeb) {
+          throw new DesktopOnlyError('Public link sharing');
+        }
+        return publicTunnelService.start();
+      }
+      case 'stopPublicShare': {
+        if (hooks.isWeb) {
+          throw new DesktopOnlyError('Public link sharing');
+        }
+        return publicTunnelService.stop();
+      }
+      case 'getShareStatus':
+        // Readable anywhere (reports whether a tunnel is up) — never leaks anything else.
+        return publicTunnelService.getStatus();
       case 'listExecutionBatches':
         return executionService.listBatchesWithDiskSync(args[0]);
       case 'getExecutionResults': {

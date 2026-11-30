@@ -23,6 +23,9 @@ const controlCenterAPI = {
     startExecution: (options) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.EXEC_START, options),
     stopExecution: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.EXEC_STOP),
     getActiveExecutionStatus: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.EXEC_ACTIVE_STATUS),
+    startPublicShare: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SHARE_START),
+    stopPublicShare: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SHARE_STOP),
+    getShareStatus: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SHARE_STATUS),
     onTerminalLog: (cb) => {
         const listener = (_, chunk) => cb(chunk);
         electron_1.ipcRenderer.on(ipcChannels_1.IPC.EXEC_LOG_EVENT, listener);
@@ -35,6 +38,13 @@ const controlCenterAPI = {
         electron_1.ipcRenderer.on(ipcChannels_1.IPC.EXEC_COMPLETED_EVENT, listener);
         return () => {
             electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.EXEC_COMPLETED_EVENT, listener);
+        };
+    },
+    onExecutionStarted: (cb) => {
+        const listener = (_, batch) => cb(batch);
+        electron_1.ipcRenderer.on(ipcChannels_1.IPC.EXEC_STARTED_EVENT, listener);
+        return () => {
+            electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.EXEC_STARTED_EVENT, listener);
         };
     },
     listExecutionBatches: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.HISTORY_LIST_BATCHES, projectId),

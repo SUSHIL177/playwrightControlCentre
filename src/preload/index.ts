@@ -17,6 +17,7 @@ import {
   RunHealthSnapshot,
   ScheduleConfig,
   TerminalLogChunk,
+  PublicShareStatus,
 } from '../shared/types';
 
 const controlCenterAPI = {
@@ -42,6 +43,9 @@ const controlCenterAPI = {
   startExecution: (options: ExecutionOptions) => ipcRenderer.invoke(IPC.EXEC_START, options),
   stopExecution: () => ipcRenderer.invoke(IPC.EXEC_STOP),
   getActiveExecutionStatus: () => ipcRenderer.invoke(IPC.EXEC_ACTIVE_STATUS),
+  startPublicShare: (): Promise<PublicShareStatus> => ipcRenderer.invoke(IPC.SHARE_START),
+  stopPublicShare: (): Promise<PublicShareStatus> => ipcRenderer.invoke(IPC.SHARE_STOP),
+  getShareStatus: (): Promise<PublicShareStatus> => ipcRenderer.invoke(IPC.SHARE_STATUS),
   onTerminalLog: (cb: (chunk: TerminalLogChunk) => void) => {
     const listener = (_: unknown, chunk: TerminalLogChunk) => cb(chunk);
     ipcRenderer.on(IPC.EXEC_LOG_EVENT, listener);
@@ -54,6 +58,13 @@ const controlCenterAPI = {
     ipcRenderer.on(IPC.EXEC_COMPLETED_EVENT, listener);
     return () => {
       ipcRenderer.removeListener(IPC.EXEC_COMPLETED_EVENT, listener);
+    };
+  },
+  onExecutionStarted: (cb: (batch: any) => void) => {
+    const listener = (_: unknown, batch: any) => cb(batch);
+    ipcRenderer.on(IPC.EXEC_STARTED_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC.EXEC_STARTED_EVENT, listener);
     };
   },
 

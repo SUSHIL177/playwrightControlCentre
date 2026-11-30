@@ -16,6 +16,7 @@ import { SpecAnalysisService } from './services/SpecAnalysisService';
 import { frameworkAuditService } from './services/FrameworkAuditService';
 import { runHealthService } from './services/RunHealthService';
 import { LocalBridgeServer } from './server/LocalBridgeServer';
+import { publicTunnelService } from './services/PublicTunnelService';
 import { configureElectronUserData } from './platform/tenant';
 import { GitImportRequest } from '../shared/types';
 
@@ -171,11 +172,19 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(IPC.EXEC_ACTIVE_STATUS, () => {
+    const meta = executionService.getActiveRunMeta();
     return {
       isRunning: executionService.isRunning(),
       activeExecutionId: executionService.getActiveExecutionId(),
+      description: meta?.description ?? null,
+      startedAt: meta?.startedAt ?? null,
     };
   });
+
+  // ── Public HTTPS tunnel (cloudflared / ngrok) for the 17890 bridge ──────────
+  ipcMain.handle(IPC.SHARE_START, () => publicTunnelService.start());
+  ipcMain.handle(IPC.SHARE_STOP, () => publicTunnelService.stop());
+  ipcMain.handle(IPC.SHARE_STATUS, () => publicTunnelService.getStatus());
 
   ipcMain.handle(IPC.HISTORY_LIST_BATCHES, (_, projectId: string) => {
     return executionService.listBatchesWithDiskSync(projectId);
@@ -408,7 +417,12 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('will-quit', () => {
+  publicTunnelService.dispose();
+});
+
 app.on('window-all-closed', () => {
+  publicTunnelService.dispose();
   if (process.platform !== 'darwin') {
     app.quit();
   }

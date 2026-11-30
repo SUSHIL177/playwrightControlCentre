@@ -20,6 +20,7 @@ exports.IPC = {
     EXEC_LOG_EVENT: 'exec:log-event',
     EXEC_PROGRESS_EVENT: 'exec:progress-event',
     EXEC_COMPLETED_EVENT: 'exec:completed-event',
+    EXEC_STARTED_EVENT: 'exec:started-event',
     HISTORY_LIST_BATCHES: 'history:list-batches',
     HISTORY_GET_RESULTS: 'history:get-results',
     HISTORY_COMPARE_BATCHES: 'history:compare-batches',
@@ -63,4 +64,8 @@ exports.IPC = {
     SETTINGS_SAVE: 'settings:save',
     SETTINGS_SAVE_API_KEY: 'settings:save-api-key',
     SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
+    // Public HTTPS tunnel (Cloudflare quick tunnel / ngrok) for the 17890 bridge.
+    SHARE_START: 'share:start',
+    SHARE_STOP: 'share:stop',
+    SHARE_STATUS: 'share:status',
 };

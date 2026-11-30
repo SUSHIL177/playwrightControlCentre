@@ -31,7 +31,9 @@ export const ReportsCenterPage: React.FC<{
   batches: ExecutionBatch[];
   onRefresh: () => Promise<void>;
   onRunSuite: (workers: number, browsers: BrowserType[]) => void;
-}> = ({ batches, onRefresh, onRunSuite }) => {
+  /** Global single-execution lock — the Run button disables while any run is active. */
+  isRunning?: boolean;
+}> = ({ batches, onRefresh, onRunSuite, isRunning = false }) => {
   const [workersModalOpen, setWorkersModalOpen] = useState(false);
   const [hostedUrl, setHostedUrl] = useState<string | null>(null);
   const [caps, setCaps] = useState<WebCapabilities>(DESKTOP_CAPS);
@@ -125,9 +127,11 @@ export const ReportsCenterPage: React.FC<{
           {batches.length === 0 && (
             <button
               onClick={() => setWorkersModalOpen(true)}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-2"
+              disabled={isRunning}
+              title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Run Full Regression'}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-2"
             >
-              <Play className="w-4 h-4 fill-current" /> Run Full Regression
+              <Play className="w-4 h-4 fill-current" /> {isRunning ? 'Run Disabled (Running)' : 'Run Full Regression'}
             </button>
           )}
         </div>
@@ -195,6 +199,10 @@ export const ReportsCenterPage: React.FC<{
                     <button
                       onClick={() =>
                         withBatchAction(b.id, async () => {
+                          if (window.location.protocol.startsWith('http')) {
+                            window.open(`${window.location.origin}/reports/${b.id}/index.html`, '_blank', 'noopener');
+                            return;
+                          }
                           await window.pwControlCenter.openReportInBrowser(b.htmlReportPath);
                         })
                       }

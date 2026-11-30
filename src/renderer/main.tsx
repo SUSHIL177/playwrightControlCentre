@@ -4,9 +4,11 @@ import App from './App';
 import './index.css';
 
 if (!window.pwControlCenter) {
-  // Same-origin: in hosted web mode the SPA is served by the pacc web server itself;
-  // this also works for a plain-browser desktop fallback pointed at 127.0.0.1:17890.
-  const BRIDGE_URL = '';
+  // Browser (desktop bridge on :17890, hosted web mode, or a public tunnel in front of
+  // either): route every RPC/SSE call to the exact origin the SPA was served from —
+  // works from home, mobile or another office without touching the network config.
+  // Electron (file://) falls back to the loopback bridge.
+  const BRIDGE_URL = window.location.protocol.startsWith('http') ? window.location.origin : 'http://127.0.0.1:17890';
   const rpc = async (method: string, ...args: any[]) => {
     const resp = await fetch(`${BRIDGE_URL}/api/rpc`, {
       method: 'POST',
@@ -34,7 +36,7 @@ if (!window.pwControlCenter) {
   const subscribe = (event: string, cb: (payload: any) => void) => {
     if (!evtSource) {
       evtSource = new EventSource(`${BRIDGE_URL}/api/events`);
-      ['exec:log-event', 'exec:completed-event', 'tests:changed-event', 'healing:progress-event'].forEach((evName) => {
+      ['exec:started-event', 'exec:log-event', 'exec:completed-event', 'tests:changed-event', 'healing:progress-event'].forEach((evName) => {
         evtSource!.addEventListener(evName, (e: MessageEvent) => {
           const parsed = JSON.parse(e.data);
           listeners.get(evName)?.forEach((fn) => fn(parsed));
@@ -64,8 +66,12 @@ if (!window.pwControlCenter) {
     startExecution: (opts: any) => rpc('startExecution', opts),
     stopExecution: () => rpc('stopExecution'),
     getActiveExecutionStatus: () => rpc('getActiveExecutionStatus'),
+    startPublicShare: () => rpc('startPublicShare'),
+    stopPublicShare: () => rpc('stopPublicShare'),
+    getShareStatus: () => rpc('getShareStatus'),
     onTerminalLog: (cb: any) => subscribe('exec:log-event', cb),
     onExecutionCompleted: (cb: any) => subscribe('exec:completed-event', cb),
+    onExecutionStarted: (cb: any) => subscribe('exec:started-event', cb),
     listExecutionBatches: (id: string) => rpc('listExecutionBatches', id),
     getExecutionResults: (id: string) => rpc('getExecutionResults', id),
     compareBatches: (a: string, b: string) => rpc('compareBatches', a, b),

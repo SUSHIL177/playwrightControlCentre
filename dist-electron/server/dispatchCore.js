@@ -9,6 +9,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const db_1 = require("../main/database/db");
 const RunHealthService_1 = require("../main/services/RunHealthService");
+const PublicTunnelService_1 = require("../main/services/PublicTunnelService");
 const runtime_1 = require("../main/platform/runtime");
 const tenant_1 = require("../main/platform/tenant");
 /** Extract the RUN-… batch id out of an archived report path, if present. */
@@ -100,11 +101,30 @@ function createDispatch(services, hooks) {
                 return executionService.startExecution(args[0], hooks.getMainWindow(), hooks.emitEvent);
             case 'stopExecution':
                 return executionService.stopExecution();
-            case 'getActiveExecutionStatus':
+            case 'getActiveExecutionStatus': {
+                const meta = executionService.getActiveRunMeta();
                 return {
                     isRunning: executionService.isRunning(),
                     activeExecutionId: executionService.getActiveExecutionId(),
+                    description: meta?.description ?? null,
+                    startedAt: meta?.startedAt ?? null,
                 };
+            }
+            case 'startPublicShare': {
+                if (hooks.isWeb) {
+                    throw new runtime_1.DesktopOnlyError('Public link sharing');
+                }
+                return PublicTunnelService_1.publicTunnelService.start();
+            }
+            case 'stopPublicShare': {
+                if (hooks.isWeb) {
+                    throw new runtime_1.DesktopOnlyError('Public link sharing');
+                }
+                return PublicTunnelService_1.publicTunnelService.stop();
+            }
+            case 'getShareStatus':
+                // Readable anywhere (reports whether a tunnel is up) — never leaks anything else.
+                return PublicTunnelService_1.publicTunnelService.getStatus();
             case 'listExecutionBatches':
                 return executionService.listBatchesWithDiskSync(args[0]);
             case 'getExecutionResults': {

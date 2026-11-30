@@ -476,3 +476,16 @@ export interface ProjectRescanResult {
   /** Number of distinct spec files those tests live in. */
   specCount: number;
 }
+
+/** Public HTTPS tunnel status for the 17890 bridge (cloudflared / ngrok). */
+export interface PublicShareStatus {
+  active: boolean;
+  /** The public https URL when the tunnel is up, else null. */
+  publicUrl: string | null;
+  /** Always the loopback origin the tunnel points at. */
+  localUrl: string;
+  /** Which tunnel CLI is driving the share. */
+  provider?: 'cloudflared' | 'ngrok';
+  /** Human-readable failure reason when the tunnel could not start or died. */
+  error?: string;
+}
