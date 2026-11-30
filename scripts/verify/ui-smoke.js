@@ -64,6 +64,29 @@ const BATCH = {
   workersSource: 'requested',
 };
 
+const BATCH_OLD = {
+  id: 'RUN-0004-20261116-071240-C0FF',
+  projectId: 'p1',
+  description: 'Weekly full regression',
+  mode: 'full',
+  environment: 'staging',
+  browsers: ['chromium'],
+  status: 'completed',
+  totalTests: 12,
+  passed: 10,
+  failed: 2,
+  skipped: 0,
+  timedOut: 0,
+  flaky: 0,
+  startTime: '2026-11-16T07:12:40.000Z',
+  endTime: '2026-11-16T07:15:00.000Z',
+  durationMs: 140000,
+  htmlReportPath: '/tmp/report/old/index.html',
+  jsonReportPath: '/tmp/report/old/results.json',
+  workers: 4,
+  workersSource: 'requested',
+};
+
 const SPEC_PATH = '/fixture/tests/checkout.spec.ts';
 const ORIGINAL_CODE = `import { test, expect } from '@playwright/test';
 
@@ -116,6 +139,51 @@ const FAILURE = {
   healingEligible: true,
   manuallyReclassified: false,
   createdAt: new Date().toISOString(),
+};
+
+const FAIL_OLD_1 = {
+  id: 'fail-old-1',
+  resultId: 'r-old-1',
+  executionId: BATCH_OLD.id,
+  projectId: 'p1',
+  testTitle: 'checkout flow',
+  filePath: SPEC_PATH,
+  folderPath: '/fixture/tests',
+  browser: 'chromium',
+  environment: 'staging',
+  errorMessage: "strict mode violation: getByRole('button', { name: 'Submit' }) resolved to 2 elements",
+  stackTrace: '',
+  category: 'Locator Issue',
+  classification: 'Automation defect',
+  probableRootCause: 'stale locator fingerprint from an older run',
+  confidence: 0.72,
+  evidence: ['strict mode violation'],
+  recommendedAction: 'heal it',
+  healingEligible: false,
+  manuallyReclassified: false,
+  createdAt: '2026-11-16T07:15:00.000Z',
+};
+const FAIL_OLD_2 = {
+  id: 'fail-old-2',
+  resultId: 'r-old-2',
+  executionId: BATCH_OLD.id,
+  projectId: 'p1',
+  testTitle: 'applies promo',
+  filePath: '/fixture/tests/promo.spec.ts',
+  folderPath: '/fixture/tests',
+  browser: 'chromium',
+  environment: 'staging',
+  errorMessage: "TimeoutError: waiting for getByTestId('promo-code')",
+  stackTrace: '',
+  category: 'Timeout Issue',
+  classification: 'Automation defect',
+  probableRootCause: 'promo input never becomes editable',
+  confidence: 0.68,
+  evidence: ['timeout'],
+  recommendedAction: 'increase timeout',
+  healingEligible: false,
+  manuallyReclassified: false,
+  createdAt: '2026-11-16T07:15:02.000Z',
 };
 
 const ARTIFACT = {
@@ -249,7 +317,7 @@ const mock = {
   onTerminalLog: (cb) => { terminalLogCbs.add(cb); return () => terminalLogCbs.delete(cb); },
   onExecutionCompleted: (cb) => { executionCompletedCbs.add(cb); return () => executionCompletedCbs.delete(cb); },
   onHealingProgress: (cb) => { healingProgressCbs.add(cb); return () => healingProgressCbs.delete(cb); },
-  listExecutionBatches: async () => [BATCH],
+  listExecutionBatches: async () => [BATCH, BATCH_OLD],
   getExecutionResults: async () => [{ id: 'r-1', test_title: 'checkout flow', testTitle: 'checkout flow', status: 'failed', file_path: SPEC_PATH, duration_ms: 1000, browser: 'chromium' }],
   compareBatches: async () => ({ baseline: 'RUN-0006-x', candidate: BATCH.id, newlyFailing: [{ test_title: 'checkout flow' }], fixedTests: [], consistentlyFailing: [] }),
   deleteBatch: async () => undefined,
@@ -260,7 +328,7 @@ const mock = {
   previewArtifact: async (_id, rel) => { previewCalls.push(rel); return { contentType: 'text', text: 'id,total\n1,42\n', relativePath: rel, truncated: false }; },
   openArtifact: async () => undefined,
   revealArtifact: async () => undefined,
-  listFailures: async () => [FAILURE],
+  listFailures: async () => [FAILURE, FAIL_OLD_1, FAIL_OLD_2],
   listProposals: async () => proposalList,
   analyzeBatchFailures: async () => [FAILURE],
   generateHealingProposal: async () => {
@@ -355,6 +423,36 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Segmented composition bar renders stat pills', /Latest Run Composition/i.test(bodyText()) && /Passed/i.test(bodyText()));
   check('Batch Execution History renders stacked columns', /Batch Execution History/i.test(bodyText()));
   check('Folder Health panel renders bevel rows', /Folder Health/i.test(bodyText()));
+
+  // AI Failure Root-Cause — strict Execution-Scope binding + unique-test dedup + drill-down
+  const aiTab = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'AI Root-Cause');
+  check('AI root-cause tab is clickable', !!aiTab);
+  if (aiTab) { click(aiTab); await flush(300); }
+  check('AI scope: Latest Run shows the latest batch failure', bodyText().includes('checkout flow'));
+  check('AI scope: Latest Run hides the older-batch-only failure', !bodyText().includes('applies promo'));
+  check('AI scope: Latest Run shows occurrence badge only for repeats', !bodyText().includes('2x in scope'));
+  check('AI scope: Latest Run shows a single Locator Issue category bar', /Locator Issue/.test(bodyText()));
+
+  const allRunsPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'All Runs');
+  if (allRunsPill) { click(allRunsPill); await flush(400); }
+  check('AI scope: All Runs reveals the older batch failure', bodyText().includes('applies promo'));
+  check('AI scope: repeat failure deduplicated to one unique entry with 2x badge', bodyText().includes('2x in scope'));
+  check('AI scope: All Runs shows both categories', /Locator Issue/.test(bodyText()) && /Timeout Issue/.test(bodyText()));
+
+  const locatorBar = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Locator Issue'));
+  if (locatorBar) { click(locatorBar); await flush(200); }
+  check('AI scope: clicking Locator Issue filters the unique list', bodyText().includes('checkout flow') && !bodyText().includes('applies promo'));
+
+  const allCats = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('All Categories'));
+  if (allCats) { click(allCats); await flush(200); }
+  check('AI scope: All Categories restores the full unique list', bodyText().includes('checkout flow') && bodyText().includes('applies promo'));
+
+  const last5Pill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Last 5 Runs');
+  if (last5Pill) { click(last5Pill); await flush(300); }
+  check('AI scope: switching to Last 5 Runs re-renders immediately', bodyText().includes('applies promo') && bodyText().includes('2x in scope'));
+
+  const latestPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Latest Run (1)');
+  if (latestPill) { click(latestPill); await flush(200); }
 
   // A stale chunk from a previous run must be visible first, then cleared when a new run starts
   for (const cb of terminalLogCbs) {
