@@ -19,6 +19,7 @@ const SettingsService_1 = require("./services/SettingsService");
 const ArtifactCatalogService_1 = require("./services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("./services/SpecAnalysisService");
 const FrameworkAuditService_1 = require("./services/FrameworkAuditService");
+const RuntimeHealingService_1 = require("./services/RuntimeHealingService");
 const RunHealthService_1 = require("./services/RunHealthService");
 const LocalBridgeServer_1 = require("./server/LocalBridgeServer");
 const tenant_1 = require("./platform/tenant");
@@ -104,6 +105,7 @@ function registerIpcHandlers() {
             db.prepare('DELETE FROM execution_batches WHERE project_id = ?').run(id);
             db.prepare('DELETE FROM discovered_tests WHERE project_id = ?').run(id);
             db.prepare('DELETE FROM schedules WHERE project_id = ?').run(id);
+            db.prepare('DELETE FROM runtime_healing_events WHERE project_id = ?').run(id);
             db.prepare('DELETE FROM projects WHERE id = ?').run(id);
         });
         deleteCascade(projectId);
@@ -194,6 +196,7 @@ function registerIpcHandlers() {
             db.prepare(`DELETE FROM healing_proposals WHERE failure_id IN (SELECT id FROM failure_analyses WHERE execution_id = ?)`).run(id);
             db.prepare('DELETE FROM failure_analyses WHERE execution_id = ?').run(id);
             db.prepare('DELETE FROM test_results WHERE execution_id = ?').run(id);
+            db.prepare('DELETE FROM runtime_healing_events WHERE execution_id = ?').run(id);
             db.prepare('DELETE FROM execution_batches WHERE id = ?').run(id);
         });
         deleteCascade(executionId);
@@ -326,6 +329,12 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SCHEDULER_DELETE, (_, id) => {
         schedulerReportService.deleteSchedule(id);
         return true;
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.RUNTIME_HEALING_LIST, (_, projectId, limit) => {
+        return RuntimeHealingService_1.runtimeHealingService.listForProject(projectId, limit);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.RUNTIME_HEALING_SYNC_SOURCE, (_, eventId) => {
+        return RuntimeHealingService_1.runtimeHealingService.syncHealedLocatorToCode(eventId);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_GET, () => {
         return settingsService.getSettings();

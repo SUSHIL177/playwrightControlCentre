@@ -76,6 +76,15 @@ const controlCenterAPI = {
     exportAuditReport: (projectId, format) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AUDIT_EXPORT, projectId, format),
     getHealth: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.INTEL_GET_HEALTH),
     getBatchHealth: (projectId, batchId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.INTEL_GET_BATCH_HEALTH, projectId, batchId),
+    listRuntimeHealingEvents: (projectId, limit) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.RUNTIME_HEALING_LIST, projectId, limit),
+    syncHealedLocatorToCode: (eventId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.RUNTIME_HEALING_SYNC_SOURCE, eventId),
+    onRuntimeHealEvent: (cb) => {
+        const listener = (_, evt) => cb(evt);
+        electron_1.ipcRenderer.on(ipcChannels_1.IPC.RUNTIME_HEAL_EVENT, listener);
+        return () => {
+            electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.RUNTIME_HEAL_EVENT, listener);
+        };
+    },
     listSchedules: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SCHEDULER_LIST),
     saveSchedule: (cfg) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SCHEDULER_SAVE, cfg),
     deleteSchedule: (id) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SCHEDULER_DELETE, id),

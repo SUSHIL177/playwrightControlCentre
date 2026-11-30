@@ -9,6 +9,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const db_1 = require("../main/database/db");
 const RunHealthService_1 = require("../main/services/RunHealthService");
+const RuntimeHealingService_1 = require("../main/services/RuntimeHealingService");
 const runtime_1 = require("../main/platform/runtime");
 const tenant_1 = require("../main/platform/tenant");
 /** Extract the RUN-… batch id out of an archived report path, if present. */
@@ -82,6 +83,7 @@ function createDispatch(services, hooks) {
                     db.prepare('DELETE FROM discovered_tests WHERE project_id = ?').run(id);
                     db.prepare('DELETE FROM schedules WHERE project_id = ?').run(id);
                     db.prepare('DELETE FROM framework_audits WHERE project_id = ?').run(id);
+                    db.prepare('DELETE FROM runtime_healing_events WHERE project_id = ?').run(id);
                     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
                 });
                 deleteCascade(args[0]);
@@ -140,6 +142,7 @@ function createDispatch(services, hooks) {
                     db.prepare(`DELETE FROM healing_proposals WHERE failure_id IN (SELECT id FROM failure_analyses WHERE execution_id = ?)`).run(id);
                     db.prepare('DELETE FROM failure_analyses WHERE execution_id = ?').run(id);
                     db.prepare('DELETE FROM test_results WHERE execution_id = ?').run(id);
+                    db.prepare('DELETE FROM runtime_healing_events WHERE execution_id = ?').run(id);
                     db.prepare('DELETE FROM execution_batches WHERE id = ?').run(id);
                 });
                 deleteCascade(args[0]);
@@ -285,6 +288,10 @@ function createDispatch(services, hooks) {
             case 'saveApiKey':
                 settingsService.saveApiKey(args[0]);
                 return settingsService.getSettings();
+            case 'listRuntimeHealingEvents':
+                return RuntimeHealingService_1.runtimeHealingService.listForProject(String(args[0]), Number(args[1] ?? 200));
+            case 'syncHealedLocatorToCode':
+                return RuntimeHealingService_1.runtimeHealingService.syncHealedLocatorToCode(String(args[0]));
             default:
                 throw new Error(`Unknown RPC method: ${method}`);
         }

@@ -12,6 +12,7 @@ import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
 import { frameworkAuditService } from '../main/services/FrameworkAuditService';
+import { runtimeHealingService } from '../main/services/RuntimeHealingService';
 import { DesktopOnlyError } from '../main/platform/runtime';
 import { reposRoot, tenantContext } from '../main/platform/tenant';
 import { GitImportRequest } from '../shared/types';
@@ -109,6 +110,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
           db.prepare('DELETE FROM discovered_tests WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM schedules WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM framework_audits WHERE project_id = ?').run(id);
+          db.prepare('DELETE FROM runtime_healing_events WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM projects WHERE id = ?').run(id);
         });
         deleteCascade(args[0]);
@@ -168,6 +170,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
           ).run(id);
           db.prepare('DELETE FROM failure_analyses WHERE execution_id = ?').run(id);
           db.prepare('DELETE FROM test_results WHERE execution_id = ?').run(id);
+          db.prepare('DELETE FROM runtime_healing_events WHERE execution_id = ?').run(id);
           db.prepare('DELETE FROM execution_batches WHERE id = ?').run(id);
         });
         deleteCascade(args[0]);
@@ -304,6 +307,10 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
       case 'saveApiKey':
         settingsService.saveApiKey(args[0]);
         return settingsService.getSettings();
+      case 'listRuntimeHealingEvents':
+        return runtimeHealingService.listForProject(String(args[0]), Number(args[1] ?? 200));
+      case 'syncHealedLocatorToCode':
+        return runtimeHealingService.syncHealedLocatorToCode(String(args[0]));
       default:
         throw new Error(`Unknown RPC method: ${method}`);
     }

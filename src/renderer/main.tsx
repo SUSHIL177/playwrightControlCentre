@@ -34,7 +34,7 @@ if (!window.pwControlCenter) {
   const subscribe = (event: string, cb: (payload: any) => void) => {
     if (!evtSource) {
       evtSource = new EventSource(`${BRIDGE_URL}/api/events`);
-      ['exec:log-event', 'exec:completed-event', 'tests:changed-event', 'healing:progress-event'].forEach((evName) => {
+      ['exec:log-event', 'exec:completed-event', 'tests:changed-event', 'healing:progress-event', 'runtime-heal:event'].forEach((evName) => {
         evtSource!.addEventListener(evName, (e: MessageEvent) => {
           const parsed = JSON.parse(e.data);
           listeners.get(evName)?.forEach((fn) => fn(parsed));
@@ -105,6 +105,9 @@ if (!window.pwControlCenter) {
     getSettings: () => rpc('getSettings'),
     saveSettings: (s: any) => rpc('saveSettings', s),
     saveApiKey: (k: string) => rpc('saveApiKey', k),
+    listRuntimeHealingEvents: (id: string, limit?: number) => rpc('listRuntimeHealingEvents', id, limit),
+    syncHealedLocatorToCode: (eventId: string) => rpc('syncHealedLocatorToCode', eventId),
+    onRuntimeHealEvent: (cb: any) => subscribe('runtime-heal:event', cb),
   } as any;
 }
 
