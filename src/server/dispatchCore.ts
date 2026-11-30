@@ -135,6 +135,8 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
           activeExecutionId: executionService.getActiveExecutionId(),
           description: meta?.description ?? null,
           startedAt: meta?.startedAt ?? null,
+          // Full scrollback replay so remote browsers joining mid-run hydrate the terminal instantly.
+          logs: executionService.getActiveLogs(),
         };
       }
       case 'startPublicShare': {

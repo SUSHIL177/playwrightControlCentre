@@ -9,7 +9,6 @@ export type NavRoute =
   | 'healing'
   | 'flaky'
   | 'cross-browser'
-  | 'code-fix'
   | 'code-audit'
   | 'scheduler'
   | 'reports'
@@ -274,6 +273,9 @@ export interface TerminalLogChunk {
   text: string;
   timestamp: string;
 }
+
+/** A buffered copy of a terminal chunk for post-hoc replay — identical shape to TerminalLogChunk. */
+export type ExecutionLogEntry = TerminalLogChunk;
 
 /** Live progress line emitted while a self-heal operation runs (streamed to the UI). */
 export interface HealingProgressEvent {

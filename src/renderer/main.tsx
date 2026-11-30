@@ -31,18 +31,49 @@ if (!window.pwControlCenter) {
     return result;
   };
 
-  let evtSource: EventSource | null = null;
   const listeners = new Map<string, Set<(payload: any) => void>>();
-  const subscribe = (event: string, cb: (payload: any) => void) => {
-    if (!evtSource) {
-      evtSource = new EventSource(`${BRIDGE_URL}/api/events`);
-      ['exec:started-event', 'exec:log-event', 'exec:completed-event', 'tests:changed-event', 'healing:progress-event'].forEach((evName) => {
-        evtSource!.addEventListener(evName, (e: MessageEvent) => {
-          const parsed = JSON.parse(e.data);
-          listeners.get(evName)?.forEach((fn) => fn(parsed));
-        });
+  // Browsers joining mid-run must not miss lines emitted during a reconnect blip —
+  // on (re)open we re-fetch the authoritative status/log buffer and notify listeners.
+  const statusSyncListeners = new Set<(status: any) => void>();
+  const syncActiveStatus = () => {
+    rpc('getActiveExecutionStatus')
+      .then((status: any) => statusSyncListeners.forEach((cb) => cb(status)))
+      .catch(() => undefined);
+  };
+
+  // Single eager EventSource per tab, created at module load — not lazily per subscriber.
+  // Server frames are data-only: `data: {"channel":"exec:log-event","payload":{...}}`.
+  const evtSource = typeof EventSource !== 'undefined' ? new EventSource(`${BRIDGE_URL}/api/events`) : null;
+  evtSource?.addEventListener('message', (e: MessageEvent) => {
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(e.data);
+    } catch (err) {
+      console.error('[ControlCenter] Malformed /api/events frame — dropping it:', err);
+      return;
+    }
+    const channel = parsed?.channel;
+    const payload = parsed?.payload;
+    if (typeof channel === 'string') {
+      listeners.get(channel)?.forEach((fn) => {
+        try {
+          fn(payload);
+        } catch (handlerErr) {
+          console.error(`[ControlCenter] Listener for ${channel} threw:`, handlerErr);
+        }
       });
     }
+  });
+  evtSource?.addEventListener('open', () => {
+    // (Re)connected — re-sync the lock state + full log buffer so nothing is missed.
+    syncActiveStatus();
+  });
+  evtSource?.addEventListener('error', () => {
+    // EventSource auto-reconnects natively; 'open' above re-syncs once it lands.
+    console.warn('[ControlCenter] Live event stream interrupted — reconnecting automatically…');
+  });
+
+  const subscribe = (event: string, cb: (payload: any) => void) => {
     const set = listeners.get(event) || new Set();
     set.add(cb);
     listeners.set(event, set);
@@ -72,6 +103,11 @@ if (!window.pwControlCenter) {
     onTerminalLog: (cb: any) => subscribe('exec:log-event', cb),
     onExecutionCompleted: (cb: any) => subscribe('exec:completed-event', cb),
     onExecutionStarted: (cb: any) => subscribe('exec:started-event', cb),
+    /** Browser-only: fired after every SSE (re)connect with the fresh getActiveExecutionStatus() payload. */
+    onActiveStatusSync: (cb: any) => {
+      statusSyncListeners.add(cb);
+      return () => statusSyncListeners.delete(cb);
+    },
     listExecutionBatches: (id: string) => rpc('listExecutionBatches', id),
     getExecutionResults: (id: string) => rpc('getExecutionResults', id),
     compareBatches: (a: string, b: string) => rpc('compareBatches', a, b),

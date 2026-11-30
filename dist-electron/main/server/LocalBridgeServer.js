@@ -96,10 +96,20 @@ class LocalBridgeServer {
         };
         this.dispatch = (0, dispatchCore_1.createDispatch)(services, hooks);
     }
-    broadcast(event, data) {
-        const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    /**
+     * Fan an execution event out to every connected browser (and the loopback preview).
+     * Wire format is a single data-only frame — { channel, payload } — which is the exact
+     * contract the browser EventSource bridge in src/renderer/main.tsx dispatches on.
+     */
+    broadcast(channel, payload) {
+        const frame = `data: ${JSON.stringify({ channel, payload })}\n\n`;
         for (const res of this.sseClients) {
-            res.write(msg);
+            try {
+                res.write(frame);
+            }
+            catch {
+                this.sseClients.delete(res);
+            }
         }
     }
     serveStaticFile(res, root, urlPath, cacheImmutable, extraHeaders = {}) {
@@ -177,24 +187,27 @@ class LocalBridgeServer {
             const pathname = urlObj.pathname;
             if (pathname === '/api/events') {
                 res.writeHead(200, {
-                    'Content-Type': 'text/event-stream',
+                    'Content-Type': 'text/event-stream; charset=utf-8',
                     'Cache-Control': 'no-cache, no-transform',
                     Connection: 'keep-alive',
-                    // Disable proxy buffering (Cloudflare/nginx) so events reach browsers instantly.
+                    // Defeats Cloudflare/nginx/proxy SSE buffering so frames reach browsers instantly.
                     'X-Accel-Buffering': 'no',
                 });
-                // An immediate comment frame flushes the headers — without it clients block on 'open'.
+                // Some HTTP stacks hold headers back until the first write — force them out now.
+                res.flushHeaders?.();
+                // An immediate comment frame proves the stream is alive end-to-end.
                 res.write(': connected\n\n');
                 this.sseClients.add(res);
-                // Heartbeat keeps the tunnel (Cloudflare quick tunnels included) from idling the stream.
+                // Heartbeat keeps tunnels/proxies from idling the stream (Cloudflare included).
                 const heartbeat = setInterval(() => {
                     try {
                         res.write(': heartbeat\n\n');
                     }
                     catch {
                         clearInterval(heartbeat);
+                        this.sseClients.delete(res);
                     }
-                }, 25_000);
+                }, 15_000);
                 heartbeat.unref?.();
                 req.on('close', () => {
                     clearInterval(heartbeat);

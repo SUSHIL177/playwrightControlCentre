@@ -157,6 +157,7 @@ function registerIpcHandlers() {
             activeExecutionId: executionService.getActiveExecutionId(),
             description: meta?.description ?? null,
             startedAt: meta?.startedAt ?? null,
+            logs: executionService.getActiveLogs(),
         };
     });
     // ── Public HTTPS tunnel (cloudflared / ngrok) for the 17890 bridge ──────────

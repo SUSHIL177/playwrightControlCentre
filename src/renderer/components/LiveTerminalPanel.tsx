@@ -9,6 +9,10 @@ interface LiveTerminalPanelProps {
   onClear: () => void;
   onStopExecution: () => void;
   fullPage?: boolean;
+  /** Optional id of the in-flight batch — shown next to the title so teammates see WHICH run this is. */
+  activeExecutionId?: string | null;
+  /** Increment to force the docked panel to expand (e.g. when joining a run mid-execution). */
+  autoExpandKey?: number;
 }
 
 const ANSI_REGEX = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
@@ -23,6 +27,8 @@ export const LiveTerminalPanel: React.FC<LiveTerminalPanelProps> = ({
   onClear,
   onStopExecution,
   fullPage = false,
+  activeExecutionId = null,
+  autoExpandKey = 0,
 }) => {
   const [expanded, setExpanded] = useState(fullPage);
   const [search, setSearch] = useState('');
@@ -35,6 +41,11 @@ export const LiveTerminalPanel: React.FC<LiveTerminalPanelProps> = ({
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [logs, autoScroll]);
+
+  // A key bump means "the user (or a reconnect) just hydrated into a running batch" — open the dock.
+  useEffect(() => {
+    if (autoExpandKey > 0 && !fullPage) setExpanded(true);
+  }, [autoExpandKey, fullPage]);
 
   const cleanedLogs = logs.map((entry) => ({
     ...entry,
@@ -67,6 +78,11 @@ export const LiveTerminalPanel: React.FC<LiveTerminalPanelProps> = ({
           <span className="text-xs font-semibold text-slate-200 flex items-center gap-2">
             <span className={`w-2 h-2 rounded-full ${isRunning ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
             PLAYWRIGHT LIVE TERMINAL
+            {activeExecutionId && (
+              <code className="hidden md:inline font-mono text-[10px] font-normal text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded px-1.5 py-0.5">
+                {activeExecutionId}
+              </code>
+            )}
           </span>
           <div className="flex items-center gap-1 text-[11px]">
             {(['all', 'errors', 'passed'] as const).map((f) => (

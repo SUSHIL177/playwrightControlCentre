@@ -31,6 +31,13 @@ class ExecutionEngineService {
     activeRuns = new Map();
     /** Set synchronously in startExecution so rapid double-clicks can never race into two batches. */
     isStarting = false;
+    /**
+     * Server-side replay buffer of the active run's terminal output (capped at 2,000 lines).
+     * Cleared when a new execution starts; every line is pushed here BEFORE it is broadcast
+     * so a browser joining mid-run can hydrate the full scrollback via getActiveExecutionStatus().
+     */
+    activeLogs = [];
+    static MAX_ACTIVE_LOGS = 2000;
     tenantKey() {
         return (0, tenant_1.tenantContext)()?.userId ?? 'desktop';
     }
@@ -127,6 +134,10 @@ class ExecutionEngineService {
             this.isStarting = false;
         }
     }
+    /** Replay buffer of the current/last run's terminal output (shallow copy; capped at 2,000 lines). */
+    getActiveLogs() {
+        return this.activeLogs.slice();
+    }
     /** Active batch metadata for status RPCs (desktop single-runner; per-tenant in web mode). */
     getActiveRunMeta() {
         const run = this.activeRuns.get(this.tenantKey());
@@ -214,6 +225,10 @@ class ExecutionEngineService {
                 text,
                 timestamp: new Date().toISOString(),
             };
+            this.activeLogs.push(payload);
+            if (this.activeLogs.length > ExecutionEngineService.MAX_ACTIVE_LOGS) {
+                this.activeLogs.splice(0, this.activeLogs.length - ExecutionEngineService.MAX_ACTIVE_LOGS);
+            }
             mainWindow?.webContents.send(ipcChannels_1.IPC.EXEC_LOG_EVENT, payload);
             onEvent?.(ipcChannels_1.IPC.EXEC_LOG_EVENT, payload);
         };
@@ -303,6 +318,8 @@ class ExecutionEngineService {
             shell: !useDirectNode && process.platform === 'win32',
         });
         this.activeRuns.set(tenantKey, { child, executionId, description, startedAt: startTime });
+        // A fresh run invalidates the previous scrollback — clear the replay buffer first.
+        this.activeLogs = [];
         // Host health sampling — aggregates persist when the batch closes.
         RunHealthService_1.runHealthService.start(executionId, project.id);
         // Multi-user real-time sync: every connected browser flips to EXECUTING immediately.

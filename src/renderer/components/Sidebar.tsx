@@ -9,7 +9,6 @@ import {
   Wrench,
   Activity,
   Globe,
-  FileDiff,
   ClipboardCheck,
   CalendarClock,
   FileBarChart2,
@@ -46,7 +45,6 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.FC<{ className
   { id: 'healing', label: 'AI Self-Healing', icon: Wrench },
   { id: 'flaky', label: 'Flaky Intelligence', icon: Activity },
   { id: 'cross-browser', label: 'Cross-Browser', icon: Globe },
-  { id: 'code-fix', label: 'Code Fix Review', icon: FileDiff },
   { id: 'code-audit', label: 'Framework Auditor', icon: ClipboardCheck },
   { id: 'scheduler', label: 'Regression Scheduler', icon: CalendarClock },
   { id: 'reports', label: 'Reports Center', icon: FileBarChart2 },
@@ -58,7 +56,7 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.FC<{ className
 
 const badgeFor = (id: NavRoute, failureCount: number, proposalCount: number, reportCount: number): number | null => {
   if (id === 'failures') return failureCount;
-  if (id === 'healing' || id === 'code-fix') return proposalCount;
+  if (id === 'healing') return proposalCount;
   if (id === 'reports' || id === 'history') return reportCount;
   return null;
 };
@@ -66,7 +64,7 @@ const badgeFor = (id: NavRoute, failureCount: number, proposalCount: number, rep
 const badgeStyles = (id: NavRoute): string =>
   id === 'failures'
     ? 'bg-rose-500/20 text-rose-300'
-    : id === 'healing' || id === 'code-fix'
+    : id === 'healing'
     ? 'bg-amber-500/20 text-amber-300'
     : 'bg-sky-500/20 text-sky-300';
 
