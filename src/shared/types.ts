@@ -11,6 +11,7 @@ export type NavRoute =
   | 'cross-browser'
   | 'code-fix'
   | 'improve'
+  | 'code-audit'
   | 'scheduler'
   | 'reports'
   | 'history'
@@ -481,4 +482,123 @@ export interface BatchHealthSummary {
   load1Peak: number;
   startedAt: string;
   endedAt: string;
+}
+
+
+/* ── Framework & Code Quality Auditor ─────────────────────────────────────── */
+export type AuditCategory = 'pom' | 'locators' | 'sync' | 'structure' | 'config' | 'typescript';
+export type AuditSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type AuditFindingStatus = 'open' | 'applied' | 'rolledback';
+
+/**
+ * One file the finding wants to touch. `create`/`modify`.
+ * - `originalCode` / `proposedCode`: full file contents at audit time — used for the
+ *   side-by-side diff view and as a rollback record.
+ * - `edits` (modify only): literal before→after pairs applied against the CURRENT file
+ *   at apply time (replace-all per pair). Lets sibling findings in the same file apply
+ *   independently without clobbering each other.
+ * - When the user edits `proposedCode` in the UI before applying, the edited text is
+ *   written wholesale instead of `edits`.
+ */
+export interface AuditFileChange {
+  /** Path relative to the project root (forward slashes). */
+  targetRelativePath: string;
+  action: 'modify' | 'create';
+  originalCode: string;
+  proposedCode: string;
+  diffExplanation: string;
+  edits?: Array<{ before: string; after: string }>;
+}
+
+export interface AuditImpactBadge {
+  /** e.g. "+40%" — estimated stability gain. */
+  stability: string;
+  /** e.g. "-50%" — estimated maintenance effort reduction. */
+  maintenance: string;
+  /** e.g. "+2.5s" — estimated per-run time gain. */
+  speed: string;
+}
+
+export interface AuditFinding {
+  id: string;
+  /** Stable rule identifier, e.g. 'pom-raw-locator-in-spec'. */
+  ruleId: string;
+  category: AuditCategory;
+  severity: AuditSeverity;
+  title: string;
+  detail: string;
+  /** Quantified, concrete explanation of what improves if applied. */
+  impactSummary: string;
+  /** Project-relative file the finding is about (if file-scoped). */
+  file?: string;
+  line?: number;
+  isAutoFixable: boolean;
+  status: AuditFindingStatus;
+  fileChanges: AuditFileChange[];
+  /** Advisory guidance (non-fixable findings). */
+  recommendation?: string;
+  /** Non-code card: what the project does today. */
+  currentState?: string;
+  /** Non-code card: the recommended best practice. */
+  recommendedPractice?: string;
+  /** Non-code card: ordered remediation steps. */
+  actionChecklist?: string[];
+  /** Non-code card: quantified expected impact. */
+  impactBadge?: AuditImpactBadge;
+  appliedAt?: string;
+  /** Directory inside the project root holding the pre-apply backups. */
+  backupDir?: string;
+  /** True when a configured LLM refined the proposed refactor (otherwise deterministic). */
+  aiEnriched?: boolean;
+}
+
+export interface FrameworkAuditReport {
+  projectId: string;
+  generatedAt: string;
+  /** 0–100. Starts at 100; each finding deducts by severity. */
+  healthScore: number;
+  categoryScores: Record<AuditCategory, number>;
+  summary: {
+    total: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    autoFixable: number;
+    applied: number;
+    open: number;
+  };
+  findings: AuditFinding[];
+}
+
+export interface ApplyAuditFixRequest {
+  projectId: string;
+  findingId: string;
+  /** Per-change overrides captured from the editable diff view. */
+  editedChanges?: Array<{ index: number; proposedCode: string }>;
+}
+export interface ApplyAuditFixResult {
+  ok: boolean;
+  message: string;
+  appliedFiles?: string[];
+}
+export interface ApplyAllAuditFixesResult {
+  ok: boolean;
+  applied: number;
+  failed: Array<{ findingId: string; title: string; message: string }>;
+  message: string;
+}
+export interface RollbackAuditFixResult {
+  ok: boolean;
+  message: string;
+}
+export interface ExportAuditResult {
+  ok: boolean;
+  message: string;
+  filePath?: string;
+  cancelled?: boolean;
+  /** Browser mode: the renderer should build a Blob and trigger a download. */
+  browserDownload?: boolean;
+  content?: string;
+  fileName?: string;
 }

@@ -25,6 +25,7 @@ import { ExecutionHistoryPage } from './pages/ExecutionHistoryPage';
 import { ArtifactsPage } from './pages/ArtifactsPage';
 import { FlakyAndPerformancePage, SchedulerPage, SettingsPage } from './pages/IntelligenceAndSchedulerPages';
 import { TestAdvisorPage } from './pages/TestAdvisorPage';
+import { FrameworkAuditPage } from './pages/FrameworkAuditPage';
 
 async function safeInvoke<T>(label: string, promise: Promise<T>, fallback: T): Promise<T> {
   try {
@@ -337,6 +338,10 @@ export default function App() {
 
           {route === 'improve' && (
             <TestAdvisorPage project={activeProject} refreshKey={executionVersion} />
+          )}
+
+          {route === 'code-audit' && (
+            <FrameworkAuditPage project={activeProject} refreshKey={executionVersion} />
           )}
 
           {route === 'scheduler' && <SchedulerPage project={activeProject} refreshKey={executionVersion} />}

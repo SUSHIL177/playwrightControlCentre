@@ -1,6 +1,6 @@
 {
   "name": "playwright-automation-control-center",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Playwright Automation Control Center - AI-Powered Test Execution, Analytics, Failure Intelligence & Self-Healing Platform (Desktop + hosted multi-user web)",
   "main": "dist-electron/main/index.js",
   "scripts": {
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "verify:healing": "npm run build && node scripts/verify/healing-e2e.js",
     "verify:ui": "node scripts/verify/ui-smoke.js",
+    "verify:audit": "npm run build && node scripts/verify/framework-audit.js",
     "start:web": "node dist-electron/server/webServer.js",
     "build:web": "tsc && tsc -p tsconfig.electron.json && vite build"
   },

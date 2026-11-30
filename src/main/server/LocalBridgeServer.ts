@@ -9,6 +9,7 @@ import { SettingsService } from '../services/SettingsService';
 import { ArtifactCatalogService } from '../services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../services/SpecAnalysisService';
 import { ImprovementAdvisorService } from '../services/ImprovementAdvisorService';
+import { frameworkAuditService } from '../services/FrameworkAuditService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from '../../server/dispatchCore';
 
 /**
@@ -44,6 +45,7 @@ export class LocalBridgeServer {
       artifacts: artifactService,
       specAnalysis,
       improvement,
+      audit: frameworkAuditService,
     };
     const hooks: DispatchHooks = {
       emitEvent: (channel, payload) => this.broadcast(channel, payload),

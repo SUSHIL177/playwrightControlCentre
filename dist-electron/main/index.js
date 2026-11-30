@@ -19,6 +19,7 @@ const SettingsService_1 = require("./services/SettingsService");
 const ArtifactCatalogService_1 = require("./services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("./services/SpecAnalysisService");
 const ImprovementAdvisorService_1 = require("./services/ImprovementAdvisorService");
+const FrameworkAuditService_1 = require("./services/FrameworkAuditService");
 const RunHealthService_1 = require("./services/RunHealthService");
 const LocalBridgeServer_1 = require("./server/LocalBridgeServer");
 const tenant_1 = require("./platform/tenant");
@@ -292,6 +293,37 @@ function registerIpcHandlers() {
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_GET_HEALTH, () => {
         return RunHealthService_1.runHealthService.snapshot();
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_RUN, (_, projectId) => {
+        return FrameworkAuditService_1.frameworkAuditService.auditProject(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_GET, (_, projectId) => {
+        return FrameworkAuditService_1.frameworkAuditService.getAudit(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_APPLY_FIX, (_, req) => {
+        return FrameworkAuditService_1.frameworkAuditService.applyFix(req);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_APPLY_ALL, (_, projectId) => {
+        return FrameworkAuditService_1.frameworkAuditService.applyAllSafe(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_ROLLBACK, (_, projectId, findingId) => {
+        return FrameworkAuditService_1.frameworkAuditService.rollback(projectId, findingId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AUDIT_EXPORT, async (_, projectId, format) => {
+        const { content, suggestedName } = FrameworkAuditService_1.frameworkAuditService.buildAuditExport(projectId, format);
+        const options = {
+            title: 'Export Framework Audit Report',
+            defaultPath: suggestedName,
+            filters: format === 'json'
+                ? [{ name: 'JSON', extensions: ['json'] }]
+                : [{ name: 'Markdown', extensions: ['md'] }],
+        };
+        const result = mainWindow ? await electron_1.dialog.showSaveDialog(mainWindow, options) : await electron_1.dialog.showSaveDialog(options);
+        if (result.canceled || !result.filePath) {
+            return { ok: false, cancelled: true, message: 'Export cancelled.' };
+        }
+        fs_1.default.writeFileSync(result.filePath, content, 'utf-8');
+        return { ok: true, filePath: result.filePath, message: `Audit exported to ${result.filePath}` };
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_GET_BATCH_HEALTH, (_, projectId, batchId) => {
         return RunHealthService_1.runHealthService.getBatchHealth(projectId, batchId);
