@@ -4,7 +4,7 @@
   "description": "Playwright Automation Control Center - AI-Powered Test Execution, Analytics, Failure Intelligence & Self-Healing Platform (Desktop + hosted multi-user web)",
   "main": "dist-electron/main/index.js",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
+    "dev": "npm run predev && concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
     "build": "tsc && tsc -p tsconfig.electron.json && vite build",
     "package:win": "npm run build && electron-builder --win --x64",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
@@ -12,7 +12,10 @@
     "verify:ui": "node scripts/verify/ui-smoke.js",
     "verify:audit": "npm run build && node scripts/verify/framework-audit.js",
     "start:web": "node dist-electron/server/webServer.js",
-    "build:web": "tsc && tsc -p tsconfig.electron.json && vite build"
+    "build:web": "tsc && tsc -p tsconfig.electron.json && vite build",
+    "predev": "vite build",
+    "start": "npm run build && electron .",
+    "start:tunnel": "npm run build && electron ."
   },
   "dependencies": {
     "chokidar": "^3.6.0",

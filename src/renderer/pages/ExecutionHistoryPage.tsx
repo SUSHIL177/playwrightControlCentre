@@ -126,7 +126,9 @@ export const ExecutionHistoryPage: React.FC<{
   onRerunFailed: (batchId: string) => void;
   /** Needed to read the persisted per-batch health metrics. */
   projectId?: string;
-}> = ({ batches, onRefresh, onRerunFailed, projectId }) => {
+  /** Global single-execution lock — the Re-run button disables while any run is active. */
+  isRunning?: boolean;
+}> = ({ batches, onRefresh, onRerunFailed, projectId, isRunning = false }) => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -400,8 +402,9 @@ export const ExecutionHistoryPage: React.FC<{
                           {b.failed > 0 && (
                             <button
                               onClick={() => onRerunFailed(b.id)}
-                              title="Re-run only the failed tests from this batch"
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600/20 text-rose-300 hover:bg-rose-600/40 text-[11px] font-medium"
+                              disabled={isRunning}
+                              title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Re-run only the failed tests from this batch'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600/20 text-rose-300 hover:bg-rose-600/40 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-600/20 text-[11px] font-medium"
                             >
                               <RotateCcw className="w-3 h-3" /> Re-run Failed
                             </button>

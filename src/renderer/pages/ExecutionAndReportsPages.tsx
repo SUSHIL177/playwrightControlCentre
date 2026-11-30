@@ -63,7 +63,9 @@ export const ExecutionCenterPage: React.FC<{
                 description: `Rerun Failed from ${latestFailedBatch.id}`,
               })
             }
-            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-2"
+            disabled={isRunning}
+            title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Rerun the failed tests from that batch'}
+            className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-2"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Rerun Failed Tests ({latestFailedBatch.failed})
           </button>
@@ -157,9 +159,11 @@ export const ExecutionCenterPage: React.FC<{
               description: description || 'Full Regression Suite',
             })
           }
-          className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2"
+          disabled={isRunning}
+          title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Start the full regression suite'}
+          className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-2"
         >
-          <Play className="w-4 h-4 fill-current" /> Run Full Regression Suite
+          <Play className="w-4 h-4 fill-current" /> {isRunning ? 'Run Disabled (Running)' : 'Run Full Regression Suite'}
         </button>
 
         <button
@@ -175,7 +179,9 @@ export const ExecutionCenterPage: React.FC<{
               description: description || `Tag Run (${tag})`,
             })
           }
-          className="px-5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-2"
+          disabled={isRunning}
+          title={isRunning ? 'Execution already in progress — wait for the current run to complete' : `Run only tests tagged ${tag}`}
+          className="px-5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-sky-600 text-white text-xs font-semibold flex items-center gap-2"
         >
           <Play className="w-4 h-4 fill-current" /> Run By Tag ({tag})
         </button>

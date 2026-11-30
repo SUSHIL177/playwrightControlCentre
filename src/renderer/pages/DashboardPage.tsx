@@ -45,6 +45,8 @@ interface DashboardPageProps {
   failures: FailureAnalysisRecord[];
   onQuickRun: (workers: number, browsers: BrowserType[]) => void;
   onRefresh: () => Promise<void>;
+  /** Global single-execution lock — all Run buttons disable while any run is active. */
+  isRunning?: boolean;
 }
 
 /* ── Motion helpers ────────────────────────────────────────────────────────── */
@@ -272,6 +274,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   failures,
   onQuickRun,
   onRefresh,
+  isRunning = false,
 }) => {
   const [reportError, setReportError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -479,11 +482,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   // ── Drawer openers ────────────────────────────────────────────────────────
   const reportPath = latest?.htmlReportPath;
-  const openReport = async (path?: string) => {
-    if (!path) return;
+  const openReport = async (_path?: string, batchId?: string) => {
+    if (!batchId) return;
     setReportError(null);
     try {
-      await window.pwControlCenter.openReportInBrowser(path);
+      if (window.location.protocol.startsWith('http')) {
+        window.open(`${window.location.origin}/reports/${batchId}/index.html`, '_blank', 'noopener');
+        return;
+      }
+      const target = _path || latest?.htmlReportPath;
+      if (!target) return;
+      await window.pwControlCenter.openReportInBrowser(target);
     } catch (e: any) {
       setReportError(e?.message || 'HTML report not found for this batch.');
     }
@@ -550,7 +559,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <div className="relative flex items-center justify-between gap-4 flex-nowrap pacc-animate-in">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-lg font-bold text-white tracking-tight leading-6 truncate">QA Automation Intelligence Overview</h1>
+            <h1 className="text-lg font-bold text-white tracking-tight leading-6 truncate">Test Health & Stability</h1>
             <span className="hidden lg:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE
             </span>
@@ -582,7 +591,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
           {latest && (
             <button
-              onClick={() => openReport(latest.htmlReportPath)}
+              onClick={() => openReport(latest.htmlReportPath, latest.id)}
               className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors shadow-[0_0_16px_-6px_rgba(56,189,248,0.55)] whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" /> Open Latest HTML Report
@@ -590,9 +599,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           )}
           <button
             onClick={() => setWorkersModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_16px_-6px_rgba(52,211,153,0.55)] transition-colors whitespace-nowrap"
+            disabled={isRunning}
+            title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Run Full Regression'}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_16px_-6px_rgba(52,211,153,0.55)] transition-colors whitespace-nowrap"
           >
-            <Play className="w-3.5 h-3.5 fill-current" /> Run Full Regression
+            <Play className="w-3.5 h-3.5 fill-current" /> {isRunning ? 'Run Disabled (Running)' : 'Run Full Regression'}
           </button>
         </div>
       </div>
@@ -706,9 +717,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
             <button
               onClick={() => setWorkersModalOpen(true)}
-              className="mt-6 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 shadow-[0_0_28px_-8px_rgba(52,211,153,0.65)] transition-all hover:scale-[1.03]"
+              disabled={isRunning}
+              title={isRunning ? 'Execution already in progress — wait for the current run to complete' : 'Run Full Regression'}
+              className="mt-6 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-2 shadow-[0_0_28px_-8px_rgba(52,211,153,0.65)] transition-all hover:scale-[1.03] disabled:hover:scale-100"
             >
-              <Play className="w-4 h-4 fill-current" /> Run Full Regression
+              <Play className="w-4 h-4 fill-current" /> {isRunning ? 'Run Disabled (Running)' : 'Run Full Regression'}
             </button>
           </div>
         </div>
@@ -760,7 +773,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   {compositionTitle}
                 </h2>
                 {latest && (
-                  <button onClick={() => openReport(latest.htmlReportPath)} title="Open native Playwright HTML report"
+                  <button onClick={() => openReport(latest.htmlReportPath, latest.id)} title="Open native Playwright HTML report"
                     className="flex items-center gap-1 text-[9px] font-semibold text-sky-300 border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 rounded-full pl-2.5 pr-1.5 py-0.5 transition-colors">
                     {batchShortLabel(latest)} <ChevronRight className="w-3 h-3" />
                   </button>

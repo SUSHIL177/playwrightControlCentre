@@ -21,6 +21,7 @@ const SpecAnalysisService_1 = require("./services/SpecAnalysisService");
 const FrameworkAuditService_1 = require("./services/FrameworkAuditService");
 const RunHealthService_1 = require("./services/RunHealthService");
 const LocalBridgeServer_1 = require("./server/LocalBridgeServer");
+const PublicTunnelService_1 = require("./services/PublicTunnelService");
 const tenant_1 = require("./platform/tenant");
 // Keep desktop data where it always was; the web server never calls this (uses PACC_DATA_DIR / ~/.pacc).
 (0, tenant_1.configureElectronUserData)(() => electron_1.app.getPath('userData'));
@@ -150,11 +151,18 @@ function registerIpcHandlers() {
         return executionService.stopExecution();
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.EXEC_ACTIVE_STATUS, () => {
+        const meta = executionService.getActiveRunMeta();
         return {
             isRunning: executionService.isRunning(),
             activeExecutionId: executionService.getActiveExecutionId(),
+            description: meta?.description ?? null,
+            startedAt: meta?.startedAt ?? null,
         };
     });
+    // ── Public HTTPS tunnel (cloudflared / ngrok) for the 17890 bridge ──────────
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SHARE_START, () => PublicTunnelService_1.publicTunnelService.start());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SHARE_STOP, () => PublicTunnelService_1.publicTunnelService.stop());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SHARE_STATUS, () => PublicTunnelService_1.publicTunnelService.getStatus());
     electron_1.ipcMain.handle(ipcChannels_1.IPC.HISTORY_LIST_BATCHES, (_, projectId) => {
         return executionService.listBatchesWithDiskSync(projectId);
     });
@@ -347,7 +355,11 @@ electron_1.app.whenReady().then(async () => {
             createWindow();
     });
 });
+electron_1.app.on('will-quit', () => {
+    PublicTunnelService_1.publicTunnelService.dispose();
+});
 electron_1.app.on('window-all-closed', () => {
+    PublicTunnelService_1.publicTunnelService.dispose();
     if (process.platform !== 'darwin') {
         electron_1.app.quit();
     }

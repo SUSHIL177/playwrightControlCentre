@@ -38,6 +38,8 @@ interface TestExplorerPageProps {
     headed: boolean;
     workers: number;
   }) => void;
+  /** Global single-execution lock — all Run buttons disable while any run is active. */
+  isRunning?: boolean;
 }
 
 export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
@@ -46,6 +48,7 @@ export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
   allTests,
   onRefreshData,
   onExecute,
+  isRunning = false,
 }) => {
   const autoScanAttempted = useRef<Set<string>>(new Set());
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
@@ -414,7 +417,9 @@ export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
                     workers,
                   })
                 }
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                disabled={isRunning}
+                title={isRunning ? 'Execution already in progress — wait for the current run to complete' : undefined}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Play className="w-3.5 h-3.5 fill-current" /> Run Selected ({selectedTestIds.size})
               </button>
@@ -431,7 +436,9 @@ export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
                     workers,
                   })
                 }
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                disabled={isRunning}
+                title={isRunning ? 'Execution already in progress — wait for the current run to complete' : undefined}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-sky-600 text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Play className="w-3.5 h-3.5 fill-current" /> Run Spec
               </button>
@@ -448,7 +455,9 @@ export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
                     workers,
                   })
                 }
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5"
+                disabled={isRunning}
+                title={isRunning ? 'Execution already in progress — wait for the current run to complete' : undefined}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-sky-600 text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Play className="w-3.5 h-3.5 fill-current" /> Run Folder
               </button>
@@ -548,6 +557,7 @@ export const TestExplorerPage: React.FC<TestExplorerPageProps> = ({
                         <TestStepsPanel
                           test={t}
                           state={stepsState[t.id]}
+                          isRunning={isRunning}
                           onRun={() =>
                             onExecute({ mode: 'tests', testIds: [t.id], browsers, headed, workers })
                           }
@@ -618,7 +628,8 @@ const TestStepsPanel: React.FC<{
   onClose: () => void;
   onCopy: () => void;
   copied: boolean;
-}> = ({ test, state, onRun, onClose, onCopy, copied }) => {
+  isRunning?: boolean;
+}> = ({ test, state, onRun, onClose, onCopy, copied, isRunning = false }) => {
   const { data, error, loading } = state;
 
   return (
@@ -648,7 +659,9 @@ const TestStepsPanel: React.FC<{
           </button>
           <button
             onClick={onRun}
-            className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold inline-flex items-center gap-1"
+            disabled={isRunning}
+            title={isRunning ? 'Execution already in progress — wait for the current run to complete' : undefined}
+            className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-emerald-600 text-white text-[10px] font-semibold inline-flex items-center gap-1"
           >
             <Play className="w-3 h-3 fill-current" /> Run this test
           </button>

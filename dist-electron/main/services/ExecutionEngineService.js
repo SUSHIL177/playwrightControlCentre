@@ -29,6 +29,8 @@ const getFailureIntelligence = () => (failureIntelligence ??= new FailureIntelli
  */
 class ExecutionEngineService {
     activeRuns = new Map();
+    /** Set synchronously in startExecution so rapid double-clicks can never race into two batches. */
+    isStarting = false;
     tenantKey() {
         return (0, tenant_1.tenantContext)()?.userId ?? 'desktop';
     }
@@ -110,9 +112,28 @@ class ExecutionEngineService {
     }
     async startExecution(options, mainWindow, onEvent) {
         const tenantKey = this.tenantKey();
-        if (this.activeRuns.has(tenantKey)) {
-            throw new Error('An execution batch is already in progress for this workspace. Stop it before starting a new run.');
+        // Atomic single-execution lock: isStarting covers the async gap between the check and
+        // activeRuns.set; activeRuns covers the lifetime of the child. The message is the exact
+        // copy the UI surfaces when a second user (or a double-click) triggers a run mid-flight.
+        if (this.isStarting || this.activeRuns.has(tenantKey)) {
+            const activeId = this.activeRuns.get(tenantKey)?.executionId;
+            throw new Error(`Execution already in progress (${activeId ?? 'starting…'}). Only one execution is allowed at a time—watch the live progress below.`);
         }
+        this.isStarting = true;
+        try {
+            return await this.startExecutionInner(options, mainWindow, onEvent);
+        }
+        finally {
+            this.isStarting = false;
+        }
+    }
+    /** Active batch metadata for status RPCs (desktop single-runner; per-tenant in web mode). */
+    getActiveRunMeta() {
+        const run = this.activeRuns.get(this.tenantKey());
+        return run ? { activeExecutionId: run.executionId, description: run.description, startedAt: run.startedAt } : null;
+    }
+    async startExecutionInner(options, mainWindow, onEvent) {
+        const tenantKey = this.tenantKey();
         // Hosted instances cap global concurrency so one busy suite cannot starve the box.
         const cap = Number(process.env.PACC_MAX_CONCURRENT_RUNS || ((0, tenant_1.isWebTenant)() ? 2 : Number.MAX_SAFE_INTEGER));
         if (Number.isFinite(cap) && this.activeRuns.size >= cap) {
@@ -281,9 +302,17 @@ class ExecutionEngineService {
             env: childEnv,
             shell: !useDirectNode && process.platform === 'win32',
         });
-        this.activeRuns.set(tenantKey, { child, executionId });
+        this.activeRuns.set(tenantKey, { child, executionId, description, startedAt: startTime });
         // Host health sampling — aggregates persist when the batch closes.
         RunHealthService_1.runHealthService.start(executionId, project.id);
+        // Multi-user real-time sync: every connected browser flips to EXECUTING immediately.
+        try {
+            mainWindow?.webContents.send(ipcChannels_1.IPC.EXEC_STARTED_EVENT, batch);
+            onEvent?.(ipcChannels_1.IPC.EXEC_STARTED_EVENT, batch);
+        }
+        catch (emitErr) {
+            console.error('[ControlCenter] Failed to emit exec:started-event:', emitErr);
+        }
         let spawnErrorHandled = false;
         // A failed spawn (missing node/npx, bad cwd, EMFILE …) never emits 'close' on some platforms.
         // Surface it as a failed batch + completion event so the UI never gets stuck in "EXECUTING".

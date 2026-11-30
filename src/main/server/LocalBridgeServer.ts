@@ -1,4 +1,6 @@
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import type { BrowserWindow } from 'electron';
 import { ProjectDiscoveryService } from '../services/ProjectDiscoveryService';
 import { ExecutionEngineService } from '../services/ExecutionEngineService';
@@ -10,12 +12,57 @@ import { ArtifactCatalogService } from '../services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../services/SpecAnalysisService';
 import { frameworkAuditService } from '../services/FrameworkAuditService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from '../../server/dispatchCore';
+import { executionsRoot } from '../platform/tenant';
+import { getDb } from '../database/db';
+
+const DIST_ROOT = path.resolve(__dirname, '..', '..', '..', 'dist');
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.webm': 'video/webm',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.map': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.webmanifest': 'application/manifest+json',
+};
+
+/** Playwright's HTML report is fully self-contained (inline scripts/styles, blob workers) — relax CSP for it only. */
+const REPORT_CSP =
+  "default-src 'self' 'unsafe-inline' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' data: blob:;";
+
+function safeResolve(root: string, rel: string): string | null {
+  const target = path.resolve(root, rel);
+  const resolvedRoot = path.resolve(root);
+  if (target !== resolvedRoot && !target.startsWith(resolvedRoot + path.sep)) return null;
+  return target;
+}
+
+function mime(filePath: string): string {
+  return MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+}
 
 /**
- * Desktop bridge for the no-Electron fallback: serves the same RPC surface over HTTP
- * (127.0.0.1 only) so the renderer can run in a plain browser against the desktop
- * backend. The hosted multi-user server lives in src/server/webServer.ts and shares
- * the exact same dispatch table (dispatchCore.ts).
+ * Single-port web bridge for the desktop app: serves the SAME RPC + SSE surface as the
+ * IPC layer, plus the built React frontend (dist/) and archived Playwright HTML reports,
+ * on 0.0.0.0:17890. When a public tunnel is pointed at this port (see PublicTunnelService),
+ * the whole team — anywhere on the internet — gets the full app over HTTPS: live runs,
+ * terminal streaming, history and reports, no VPN required.
  */
 export class LocalBridgeServer {
   private server: http.Server | null = null;
@@ -59,6 +106,66 @@ export class LocalBridgeServer {
     }
   }
 
+  private serveStaticFile(res: http.ServerResponse, root: string, urlPath: string, cacheImmutable: boolean, extraHeaders: Record<string, string> = {}): boolean {
+    const rel = urlPath.replace(/^\/+/, '');
+    const target = rel ? safeResolve(root, rel) : null;
+    if (target && fs.existsSync(target) && fs.statSync(target).isFile()) {
+      res.writeHead(200, {
+        'Content-Type': mime(target),
+        'Content-Length': String(fs.statSync(target).size),
+        'Cache-Control': cacheImmutable ? 'public, max-age=31536000, immutable' : 'no-store',
+        ...extraHeaders,
+      });
+      fs.createReadStream(target).pipe(res);
+      return true;
+    }
+    return false;
+  }
+
+  /** Serve the built SPA (dist/) for any non-/api, non-/reports GET; fall back to index.html. */
+  private serveSpa(res: http.ServerResponse, pathname: string): void {
+    if (this.serveStaticFile(res, DIST_ROOT, pathname, pathname.startsWith('/assets/'))) return;
+    const indexFile = safeResolve(DIST_ROOT, 'index.html');
+    if (indexFile && fs.existsSync(indexFile)) {
+      res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' });
+      fs.createReadStream(indexFile).pipe(res);
+      return;
+    }
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Control Center UI has not been built yet — run "npm run build" (or "npm start") and reload.');
+  }
+
+  /** /reports/<executionId>/* → <userData>/executions/<executionId>/html-report/* */
+  private serveReport(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): void {
+    const rest = pathname.slice('/reports/'.length);
+    const slash = rest.indexOf('/');
+    const batchId = slash === -1 ? rest : rest.slice(0, slash);
+    const rel = slash === -1 ? 'index.html' : rest.slice(slash + 1) || 'index.html';
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(batchId)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+      return;
+    }
+    const reportDir = path.join(executionsRoot(), batchId, 'html-report');
+    let exists = false;
+    try {
+      const row = getDb().prepare('SELECT id FROM execution_batches WHERE id = ?').get(batchId);
+      exists = Boolean(row) && fs.existsSync(reportDir);
+    } catch {
+      exists = fs.existsSync(reportDir);
+    }
+    if (!exists) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Report not found.');
+      return;
+    }
+    const target = safeResolve(reportDir, rel);
+    if (target && fs.existsSync(target) && fs.statSync(target).isFile()) {
+      res.writeHead(200, { 'Content-Type': mime(target), 'Cache-Control': 'private, max-age=60', 'Content-Security-Policy': REPORT_CSP });
+      fs.createReadStream(target).pipe(res);
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+  }
+
   start(port = 17890): void {
     if (this.server) return;
 
@@ -74,19 +181,36 @@ export class LocalBridgeServer {
       }
 
       const urlObj = new URL(req.url || '/', `http://127.0.0.1:${port}`);
+      const pathname = urlObj.pathname;
 
-      if (urlObj.pathname === '/api/events') {
+      if (pathname === '/api/events') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
+          // Disable proxy buffering (Cloudflare/nginx) so events reach browsers instantly.
+          'X-Accel-Buffering': 'no',
         });
+        // An immediate comment frame flushes the headers — without it clients block on 'open'.
+        res.write(': connected\n\n');
         this.sseClients.add(res);
-        req.on('close', () => this.sseClients.delete(res));
+        // Heartbeat keeps the tunnel (Cloudflare quick tunnels included) from idling the stream.
+        const heartbeat = setInterval(() => {
+          try {
+            res.write(': heartbeat\n\n');
+          } catch {
+            clearInterval(heartbeat);
+          }
+        }, 25_000);
+        heartbeat.unref?.();
+        req.on('close', () => {
+          clearInterval(heartbeat);
+          this.sseClients.delete(res);
+        });
         return;
       }
 
-      if (urlObj.pathname === '/api/rpc' && req.method === 'POST') {
+      if (pathname === '/api/rpc' && req.method === 'POST') {
         let bodyRaw = '';
         req.on('data', (chunk) => (bodyRaw += chunk));
         req.on('end', async () => {
@@ -103,10 +227,37 @@ export class LocalBridgeServer {
         return;
       }
 
+      if (pathname === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('ok');
+        return;
+      }
+
+      if (pathname.startsWith('/reports/') && req.method === 'GET') {
+        this.serveReport(req, res, pathname);
+        return;
+      }
+
+      if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+        this.serveSpa(res, pathname);
+        return;
+      }
+
       res.writeHead(404);
       res.end('Not found');
     });
 
-    this.server.listen(port, '127.0.0.1');
+    this.server.on('error', (err: any) => {
+      if (err?.code === 'EADDRINUSE') {
+        console.error(`[ControlCenter] Port ${port} is already in use — another Control Center instance (or service) is holding it. Close it and restart.`);
+      } else {
+        console.error('[ControlCenter] Bridge server error:', err);
+      }
+    });
+    // 0.0.0.0 — reachable from this PC (localhost), from LAN peers, and through the
+    // public HTTPS tunnel (cloudflared/ngrok) that exposes this exact port.
+    this.server.listen(port, '0.0.0.0', () => {
+      console.log(`[ControlCenter] Web bridge listening on http://0.0.0.0:${port} (SPA + /api + /reports) — http://localhost:${port}`);
+    });
   }
 }

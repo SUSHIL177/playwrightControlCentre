@@ -31,6 +31,8 @@ const getFailureIntelligence = (): FailureIntelligenceService =>
 interface ActiveRun {
   child: ChildProcess;
   executionId: string;
+  description: string;
+  startedAt: string;
 }
 
 /**
@@ -39,6 +41,8 @@ interface ActiveRun {
  */
 export class ExecutionEngineService {
   private activeRuns = new Map<string, ActiveRun>();
+  /** Set synchronously in startExecution so rapid double-clicks can never race into two batches. */
+  private isStarting = false;
 
   private tenantKey(): string {
     return tenantContext()?.userId ?? 'desktop';
@@ -146,9 +150,35 @@ export class ExecutionEngineService {
     onEvent?: (channel: string, payload: any) => void
   ): Promise<ExecutionBatch> {
     const tenantKey = this.tenantKey();
-    if (this.activeRuns.has(tenantKey)) {
-      throw new Error('An execution batch is already in progress for this workspace. Stop it before starting a new run.');
+    // Atomic single-execution lock: isStarting covers the async gap between the check and
+    // activeRuns.set; activeRuns covers the lifetime of the child. The message is the exact
+    // copy the UI surfaces when a second user (or a double-click) triggers a run mid-flight.
+    if (this.isStarting || this.activeRuns.has(tenantKey)) {
+      const activeId = this.activeRuns.get(tenantKey)?.executionId;
+      throw new Error(
+        `Execution already in progress (${activeId ?? 'starting…'}). Only one execution is allowed at a time—watch the live progress below.`
+      );
     }
+    this.isStarting = true;
+    try {
+      return await this.startExecutionInner(options, mainWindow, onEvent);
+    } finally {
+      this.isStarting = false;
+    }
+  }
+
+  /** Active batch metadata for status RPCs (desktop single-runner; per-tenant in web mode). */
+  getActiveRunMeta(): { activeExecutionId: string; description: string; startedAt: string } | null {
+    const run = this.activeRuns.get(this.tenantKey());
+    return run ? { activeExecutionId: run.executionId, description: run.description, startedAt: run.startedAt } : null;
+  }
+
+  private async startExecutionInner(
+    options: ExecutionOptions,
+    mainWindow: BrowserWindow | null,
+    onEvent?: (channel: string, payload: any) => void
+  ): Promise<ExecutionBatch> {
+    const tenantKey = this.tenantKey();
     // Hosted instances cap global concurrency so one busy suite cannot starve the box.
     const cap = Number(process.env.PACC_MAX_CONCURRENT_RUNS || (isWebTenant() ? 2 : Number.MAX_SAFE_INTEGER));
     if (Number.isFinite(cap) && this.activeRuns.size >= cap) {
@@ -342,9 +372,16 @@ export class ExecutionEngineService {
       shell: !useDirectNode && process.platform === 'win32',
     });
 
-    this.activeRuns.set(tenantKey, { child, executionId });
+    this.activeRuns.set(tenantKey, { child, executionId, description, startedAt: startTime });
     // Host health sampling — aggregates persist when the batch closes.
     runHealthService.start(executionId, project.id);
+    // Multi-user real-time sync: every connected browser flips to EXECUTING immediately.
+    try {
+      mainWindow?.webContents.send(IPC.EXEC_STARTED_EVENT, batch);
+      onEvent?.(IPC.EXEC_STARTED_EVENT, batch);
+    } catch (emitErr) {
+      console.error('[ControlCenter] Failed to emit exec:started-event:', emitErr);
+    }
     let spawnErrorHandled = false;
 
     // A failed spawn (missing node/npx, bad cwd, EMFILE …) never emits 'close' on some platforms.
