@@ -64,6 +64,29 @@ const BATCH = {
   workersSource: 'requested',
 };
 
+const BATCH_OLD = {
+  id: 'RUN-0004-20261116-071240-C0FF',
+  projectId: 'p1',
+  description: 'Weekly full regression',
+  mode: 'full',
+  environment: 'staging',
+  browsers: ['chromium'],
+  status: 'completed',
+  totalTests: 12,
+  passed: 10,
+  failed: 2,
+  skipped: 0,
+  timedOut: 0,
+  flaky: 0,
+  startTime: '2026-11-16T07:12:40.000Z',
+  endTime: '2026-11-16T07:15:00.000Z',
+  durationMs: 140000,
+  htmlReportPath: '/tmp/report/old/index.html',
+  jsonReportPath: '/tmp/report/old/results.json',
+  workers: 4,
+  workersSource: 'requested',
+};
+
 const SPEC_PATH = '/fixture/tests/checkout.spec.ts';
 const ORIGINAL_CODE = `import { test, expect } from '@playwright/test';
 
@@ -118,6 +141,51 @@ const FAILURE = {
   createdAt: new Date().toISOString(),
 };
 
+const FAIL_OLD_1 = {
+  id: 'fail-old-1',
+  resultId: 'r-old-1',
+  executionId: BATCH_OLD.id,
+  projectId: 'p1',
+  testTitle: 'checkout flow',
+  filePath: SPEC_PATH,
+  folderPath: '/fixture/tests',
+  browser: 'chromium',
+  environment: 'staging',
+  errorMessage: "strict mode violation: getByRole('button', { name: 'Submit' }) resolved to 2 elements",
+  stackTrace: '',
+  category: 'Locator Issue',
+  classification: 'Automation defect',
+  probableRootCause: 'stale locator fingerprint from an older run',
+  confidence: 0.72,
+  evidence: ['strict mode violation'],
+  recommendedAction: 'heal it',
+  healingEligible: false,
+  manuallyReclassified: false,
+  createdAt: '2026-11-16T07:15:00.000Z',
+};
+const FAIL_OLD_2 = {
+  id: 'fail-old-2',
+  resultId: 'r-old-2',
+  executionId: BATCH_OLD.id,
+  projectId: 'p1',
+  testTitle: 'applies promo',
+  filePath: '/fixture/tests/promo.spec.ts',
+  folderPath: '/fixture/tests',
+  browser: 'chromium',
+  environment: 'staging',
+  errorMessage: "TimeoutError: waiting for getByTestId('promo-code')",
+  stackTrace: '',
+  category: 'Timeout Issue',
+  classification: 'Automation defect',
+  probableRootCause: 'promo input never becomes editable',
+  confidence: 0.68,
+  evidence: ['timeout'],
+  recommendedAction: 'increase timeout',
+  healingEligible: false,
+  manuallyReclassified: false,
+  createdAt: '2026-11-16T07:15:02.000Z',
+};
+
 const ARTIFACT = {
   relativePath: 'test_data/orders_export.csv',
   name: 'orders_export.csv',
@@ -139,7 +207,6 @@ const settings = {
   flakyMinRuns: 3,
   theme: 'dark',
   ai: { provider: 'openai', apiKeyConfigured: true, model: 'gpt-4o-mini', endpoint: '', analysisEnabled: true, healingEnabled: true },
-  runtimeHealingEnabled: true,
 };
 
 // ── jsdom ────────────────────────────────────────────────────────────────────
@@ -211,30 +278,16 @@ let auditReport = {
     },
   ],
 };
-const runtimeHealEvent = {
-  id: 'rhe-1',
-  executionId: 'RUN-0007-20261123-071240-AB12',
-  projectId: 'p1',
-  specFile: '/fixture/tests/checkout.spec.ts',
-  lineNumber: 5,
-  testTitle: 'checkout flow',
-  healType: 'locator',
-  originalLocator: "page.getByRole('button', { name: 'Submit' })",
-  healedLocator: "page.getByTestId('submit-order')",
-  strategy: 'fingerprint_heuristic',
-  confidence: 0.98,
-  outcome: 'healed_passed',
-  detail: 'getByTestId',
-  sourceSynced: false,
-  timestamp: '2026-11-30T07:12:44.000Z',
-};
-const runtimeSyncCalls = [];
+const rescanCalls = [];
 const mock = {
   browseDirectory: async () => '/fixture',
   importProject: async () => null,
   listProjects: async () => [{ id: 'p1', name: 'fixture', rootPath: '/fixture', root_path: '/fixture', configPath: '/fixture/playwright.config.ts', testDir: 'tests', playwrightVersion: '1.48.2', nodeVersion: 'v22', browsersInstalled: ['chromium'], projectsConfigured: ['chromium'], reporters: ['list', 'html', 'json'], npmScripts: { test: 'playwright test' }, hasTsConfig: true, validationStatus: 'valid', validationMessages: [], createdAt: new Date().toISOString(), lastScannedAt: new Date().toISOString() }],
   deleteProject: async () => undefined,
-  rescanProject: async () => undefined,
+  rescanProject: async (id) => {
+    rescanCalls.push(id);
+    return { project: { id: 'p1', name: 'fixture', rootPath: '/fixture', configPath: '/fixture/playwright.config.ts', testDir: 'tests', playwrightVersion: '1.48.2', nodeVersion: 'v22', browsersInstalled: ['chromium'], projectsConfigured: ['chromium'], reporters: ['list', 'html', 'json'], npmScripts: { test: 'playwright test' }, hasTsConfig: true, validationStatus: 'valid', validationMessages: [], createdAt: new Date().toISOString(), lastScannedAt: new Date().toISOString() }, testCount: 42, specCount: 3 };
+  },
   getTestTree: async () => [],
   listTests: async () => [{
     id: 't1', projectId: 'p1', title: 'checkout flow', fullTitle: 'checkout flow',
@@ -264,7 +317,7 @@ const mock = {
   onTerminalLog: (cb) => { terminalLogCbs.add(cb); return () => terminalLogCbs.delete(cb); },
   onExecutionCompleted: (cb) => { executionCompletedCbs.add(cb); return () => executionCompletedCbs.delete(cb); },
   onHealingProgress: (cb) => { healingProgressCbs.add(cb); return () => healingProgressCbs.delete(cb); },
-  listExecutionBatches: async () => [BATCH],
+  listExecutionBatches: async () => [BATCH, BATCH_OLD],
   getExecutionResults: async () => [{ id: 'r-1', test_title: 'checkout flow', testTitle: 'checkout flow', status: 'failed', file_path: SPEC_PATH, duration_ms: 1000, browser: 'chromium' }],
   compareBatches: async () => ({ baseline: 'RUN-0006-x', candidate: BATCH.id, newlyFailing: [{ test_title: 'checkout flow' }], fixedTests: [], consistentlyFailing: [] }),
   deleteBatch: async () => undefined,
@@ -275,11 +328,8 @@ const mock = {
   previewArtifact: async (_id, rel) => { previewCalls.push(rel); return { contentType: 'text', text: 'id,total\n1,42\n', relativePath: rel, truncated: false }; },
   openArtifact: async () => undefined,
   revealArtifact: async () => undefined,
-  listFailures: async () => [FAILURE],
+  listFailures: async () => [FAILURE, FAIL_OLD_1, FAIL_OLD_2],
   listProposals: async () => proposalList,
-  listRuntimeHealingEvents: async () => [{ ...runtimeHealEvent }],
-  syncHealedLocatorToCode: async (eventId) => { runtimeSyncCalls.push(eventId); return { ok: true, message: 'Synced to tests/checkout.spec.ts (exact match). Backup saved to .pw-control-center-backups/runtime-heal-2026/tests/checkout.spec.ts.', backupPath: '.pw-control-center-backups/runtime-heal-2026/tests/checkout.spec.ts', file: '/fixture/tests/checkout.spec.ts' }; },
-  onRuntimeHealEvent: () => () => {},
   analyzeBatchFailures: async () => [FAILURE],
   generateHealingProposal: async () => {
     proposalState = { ...proposalState, validationStatus: 'validated_pass' };
@@ -373,6 +423,36 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Segmented composition bar renders stat pills', /Latest Run Composition/i.test(bodyText()) && /Passed/i.test(bodyText()));
   check('Batch Execution History renders stacked columns', /Batch Execution History/i.test(bodyText()));
   check('Folder Health panel renders bevel rows', /Folder Health/i.test(bodyText()));
+
+  // AI Failure Root-Cause — strict Execution-Scope binding + unique-test dedup + drill-down
+  const aiTab = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'AI Root-Cause');
+  check('AI root-cause tab is clickable', !!aiTab);
+  if (aiTab) { click(aiTab); await flush(300); }
+  check('AI scope: Latest Run shows the latest batch failure', bodyText().includes('checkout flow'));
+  check('AI scope: Latest Run hides the older-batch-only failure', !bodyText().includes('applies promo'));
+  check('AI scope: Latest Run shows occurrence badge only for repeats', !bodyText().includes('2x in scope'));
+  check('AI scope: Latest Run shows a single Locator Issue category bar', /Locator Issue/.test(bodyText()));
+
+  const allRunsPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'All Runs');
+  if (allRunsPill) { click(allRunsPill); await flush(400); }
+  check('AI scope: All Runs reveals the older batch failure', bodyText().includes('applies promo'));
+  check('AI scope: repeat failure deduplicated to one unique entry with 2x badge', bodyText().includes('2x in scope'));
+  check('AI scope: All Runs shows both categories', /Locator Issue/.test(bodyText()) && /Timeout Issue/.test(bodyText()));
+
+  const locatorBar = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Locator Issue'));
+  if (locatorBar) { click(locatorBar); await flush(200); }
+  check('AI scope: clicking Locator Issue filters the unique list', bodyText().includes('checkout flow') && !bodyText().includes('applies promo'));
+
+  const allCats = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('All Categories'));
+  if (allCats) { click(allCats); await flush(200); }
+  check('AI scope: All Categories restores the full unique list', bodyText().includes('checkout flow') && bodyText().includes('applies promo'));
+
+  const last5Pill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Last 5 Runs');
+  if (last5Pill) { click(last5Pill); await flush(300); }
+  check('AI scope: switching to Last 5 Runs re-renders immediately', bodyText().includes('applies promo') && bodyText().includes('2x in scope'));
+
+  const latestPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Latest Run (1)');
+  if (latestPill) { click(latestPill); await flush(200); }
 
   // A stale chunk from a previous run must be visible first, then cleared when a new run starts
   for (const cb of terminalLogCbs) {
@@ -477,15 +557,13 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   if (approveBtn) { click(approveBtn); await flush(400); }
   check('post-approval Run Headed option appears', !!findButton('Run Headed'));
 
-  // Runtime Locator & Timeout Healing History — table + source sync
-  check('runtime healing history section renders', /Runtime Locator & Timeout Healing History/i.test(bodyText()));
-  check('runtime heal shows original → healed locators', bodyText().includes("page.getByTestId('submit-order')"));
-  check('runtime heal renders strategy + confidence', /Fingerprint Heuristic/i.test(bodyText()) && bodyText().includes('98%'));
-  check('runtime heal outcome badge renders', /Test Passed at Runtime/i.test(bodyText()));
-  const syncBtn = findButton('Sync to Source File');
-  check('sync to source action offered', !!syncBtn);
-  if (syncBtn) { click(syncBtn); await flush(300); }
-  check('sync to source reports success', runtimeSyncCalls.length === 1 && /Synced to tests\/checkout\.spec\.ts/.test(bodyText()));
+  // Project Configuration — full Re-Scan Project (metadata + discovery round-trip)
+  nav('Project Configuration'); await flush();
+  const rescanProjectBtn = [...window.document.querySelectorAll('button[aria-label="Re-scan Project"]')][0];
+  check('re-scan button renders on the project card', !!rescanProjectBtn);
+  if (rescanProjectBtn) { click(rescanProjectBtn); await flush(400); }
+  check('full re-scan invokes the rescanProject RPC for the card project', rescanCalls.length === 1 && rescanCalls[0] === 'p1');
+  check('re-scan reports discovered tests & specs', /Re-scanned fixture: 42 tests discovered across 3 specs/.test(bodyText()));
 
   // Remaining routes mount
   for (const [label, marker] of [
@@ -505,12 +583,6 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
       check('Execution Center shows Stop Running Batch while running', bodyText().includes('Stop Running Batch'));
     }
   }
-
-  // Settings — Real-Time Runtime Self-Healing toggle (default ON)
-  nav('Settings'); await flush();
-  const runtimeToggle = window.document.querySelector('[role="switch"][aria-label="Toggle real-time runtime self-healing"]');
-  check('runtime self-healing toggle renders, default ON', !!runtimeToggle && runtimeToggle.getAttribute('aria-checked') === 'true');
-  check('runtime self-healing copy renders', /Real-Time Runtime Self-Healing/i.test(bodyText()) && /never healed/i.test(bodyText()));
 
   // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
   nav('Framework Auditor'); await flush(300);

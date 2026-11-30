@@ -32,7 +32,6 @@ import {
   FileBarChart2,
   ChevronRight,
   Timer,
-  Zap,
 } from 'lucide-react';
 import { DiscoveredTest, ExecutionBatch, FailureAnalysisRecord, ProjectConfig, BrowserType, TestStatus } from '@shared/types';
 import { batchAxisLabel, batchFullLabel, batchShortLabel } from '../utils/batchFormat';
@@ -46,8 +45,6 @@ interface DashboardPageProps {
   failures: FailureAnalysisRecord[];
   onQuickRun: (workers: number, browsers: BrowserType[]) => void;
   onRefresh: () => Promise<void>;
-  /** Optional live/after-run count of runtime-healed steps in the current session. Hidden when 0. */
-  runtimeHealCount?: number;
 }
 
 /* ── Motion helpers ────────────────────────────────────────────────────────── */
@@ -204,9 +201,8 @@ interface DrawerModel {
   title: string;
   subtitle: string;
   tone: DrawerTone;
-  mode: 'tests' | 'failures';
+  mode: 'tests';
   tests?: DiscoveredTest[];
-  failures?: FailureAnalysisRecord[];
   statsStrip?: string;
   reportPath?: string;
 }
@@ -234,18 +230,22 @@ const folderDisplay = (folder: string) => {
   return parts.slice(-2).join('/') || folder;
 };
 
+/** Spec path relative to the project root when possible (falls back to the last two segments). */
+const specDisplay = (filePath: string | undefined, rootPath?: string | null) => {
+  if (!filePath) return '—';
+  const p = String(filePath).replace(/\\/g, '/');
+  const root = rootPath ? String(rootPath).replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  if (root && p.toLowerCase().startsWith(root.toLowerCase() + '/')) return p.slice(root.length + 1);
+  const parts = p.split('/').filter(Boolean);
+  return parts.slice(-2).join('/') || p;
+};
+
 const fmtDrawerTime = (ms?: number) => {
   if (ms == null || !Number.isFinite(ms)) return '—';
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
   return formatMinutes(ms);
 };
 
-const fmtDateTime = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-};
 
 type TimeScope = 'latest' | 'last5' | 'last15' | 'all';
 
@@ -256,6 +256,13 @@ const TIME_SCOPES: Array<{ key: TimeScope; label: string }> = [
   { key: 'all', label: 'All Runs' },
 ];
 
+const SCOPE_LABEL: Record<TimeScope, string> = {
+  latest: 'Latest Run',
+  last5: 'Last 5 Runs',
+  last15: 'Last 15 Runs',
+  all: 'All Runs',
+};
+
 /* ════════════════════════════════════════════════════════════════════════════ */
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -265,7 +272,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   failures,
   onQuickRun,
   onRefresh,
-  runtimeHealCount = 0,
 }) => {
   const [reportError, setReportError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -420,21 +426,56 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       .slice(0, 6);
   }, [tests]);
 
-  const scopedFailures = useMemo(
-    () => failures.filter((f) => (browser === 'all' || f.browser === browser) && (environment === 'all' || f.environment === environment)),
-    [failures, browser, environment]
-  );
-  const aiRootCause = useMemo(() => {
-    const map = new Map<string, FailureAnalysisRecord[]>();
+  // AI Root Cause — STRICT Execution-Scope binding. Only analyzed failure records whose
+  // batch id belongs to the filtered window (Latest Run / Last 5 / Last 15 / All Runs)
+  // are shown; browser/environment filters apply identically. Never leaks older batches.
+  const scopedFailures = useMemo(() => {
+    const allowedBatchIds = new Set(filteredBatches.map((b) => b.id));
+    return failures
+      .filter((f) => allowedBatchIds.has(f.executionId))
+      .filter((f) => (browser === 'all' || f.browser === browser) && (environment === 'all' || f.environment === environment))
+      .slice()
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [failures, browser, environment, filteredBatches]);
+
+  // Recurring failures of the same test within the scope are collapsed into ONE unique
+  // entry (canonical key: filePath::testTitle::browser), keeping the newest occurrence's
+  // root cause / confidence / category. `occurrenceCount` records how many in-scope runs
+  // this unique test failed in.
+  type ScopedFailure = FailureAnalysisRecord & { occurrenceCount: number };
+  const uniqueScopedFailures = useMemo<ScopedFailure[]>(() => {
+    const map = new Map<string, ScopedFailure>();
     for (const f of scopedFailures) {
+      const key = `${f.filePath}::${f.testTitle}::${f.browser}`;
+      const cur = map.get(key);
+      if (cur) cur.occurrenceCount += 1;
+      else map.set(key, { ...f, occurrenceCount: 1 });
+    }
+    return [...map.values()];
+  }, [scopedFailures]);
+
+  const aiRootCause = useMemo(() => {
+    const map = new Map<string, ScopedFailure[]>();
+    for (const f of uniqueScopedFailures) {
       const key = f.category || 'Unclassified';
       const list = map.get(key) ?? [];
       list.push(f);
       map.set(key, list);
     }
-    return [...map.entries()].map(([name, list]) => ({ name, count: list.length, list })).sort((a, b) => b.count - a.count).slice(0, 8);
-  }, [scopedFailures]);
+    return [...map.entries()]
+      .map(([name, list]) => ({ name, count: list.length, list }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 8);
+  }, [uniqueScopedFailures]);
+  const totalUniqueFailures = uniqueScopedFailures.length;
   const maxAiCount = aiRootCause.reduce((m, r) => Math.max(m, r.count), 0);
+  // Selected category inside the AI Root-Cause card ('all' = every category in scope).
+  const [aiCategory, setAiCategory] = useState<string>('all');
+  const visibleScopedFailures = useMemo(
+    () => (aiCategory === 'all' ? uniqueScopedFailures : uniqueScopedFailures.filter((f) => (f.category || 'Unclassified') === aiCategory)),
+    [uniqueScopedFailures, aiCategory]
+  );
+  const scopeLabel = SCOPE_LABEL[timeRange];
 
   // ── Drawer openers ────────────────────────────────────────────────────────
   const reportPath = latest?.htmlReportPath;
@@ -480,17 +521,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
   };
 
-  const openCategoryDrawer = (name: string, list: FailureAnalysisRecord[]) => {
-    setDrawer({
-      title: `AI Root Cause · ${name}`,
-      subtitle: `Failures classified as "${name}" by the offline failure-intelligence engine (${list.length} record${list.length === 1 ? '' : 's'} in the current filter scope).`,
-      tone: 'rose',
-      mode: 'failures',
-      failures: list,
-      reportPath,
-    });
-  };
-
   const passBadgeTone = scopePassRate >= 90
     ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10'
     : scopePassRate >= 70
@@ -524,14 +554,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <span className="hidden lg:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE
             </span>
-            {runtimeHealCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 text-[9px] font-bold tracking-wide text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-full px-2 py-0.5 whitespace-nowrap"
-                title="Steps automatically repaired by the runtime self-healing engine during this session's runs"
-              >
-                <Zap className="w-3 h-3" /> {runtimeHealCount} Runtime Healed
-              </span>
-            )}
           </div>
           <p className="text-[11px] text-slate-400 mt-0.5 truncate">
             Executive dashboard — telemetry from <span className="text-sky-400 font-mono">{project.name}</span>
@@ -912,7 +934,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 mt-1.5 overflow-y-auto max-h-48 pr-0.5">
+              <div className={`flex-1 mt-1.5 min-h-0 ${deepDive === 'ai' ? 'pr-0.5' : 'overflow-y-auto max-h-48 pr-0.5'}`}>
                 {deepDive === 'folders' ? (
                   folderHealth.length === 0 ? (
                     <p className="text-xs text-slate-500 text-center pt-8">Rescan the project to populate folder health.</p>
@@ -949,27 +971,92 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   )
                 ) : aiRootCause.length === 0 ? (
                   <div className="flex flex-col items-center justify-center text-center gap-1.5 pt-6 px-4">
-                    <AlertTriangle className="w-6 h-6 text-slate-600" />
-                    <p className="text-[11px] text-slate-400">No analyzed failures in this scope.</p>
-                    <p className="text-[9px] text-slate-500 leading-relaxed">Analyze a batch in <strong className="text-slate-300">Failure Intelligence</strong> — its category distribution will appear here.</p>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-500/80" />
+                    <p className="text-[11px] text-emerald-300/90 font-semibold">0 failures in {scopeLabel} — all tests passed</p>
+                    <p className="text-[9px] text-slate-500 leading-relaxed">Failure analysis runs automatically after each run — analyzed failures will appear here as soon as one fails.</p>
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    {aiRootCause.map((r) => (
-                      <button key={r.name} onClick={() => openCategoryDrawer(r.name, r.list)}
-                        className="w-full text-left rounded-lg border border-transparent hover:border-pw-border hover:bg-pw-navy/60 px-2 py-1.5 transition-colors">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] text-slate-200 truncate">{r.name}</span>
-                          <span className="ml-auto text-[10px] font-extrabold text-rose-200 tabular-nums">{r.count}</span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <div className="bevel-track h-[7px] flex-1">
-                            <div className="bevel-fill bevel-fill-rose h-full" style={{ width: `${Math.max((r.count / Math.max(maxAiCount, 1)) * 100, 4)}%`, background: 'linear-gradient(180deg,#fda4af 0%,#f43f5e 45%,#9f1239 100%)' }} />
-                          </div>
-                          <span className="text-[8px] text-slate-500 w-11 text-right">failures</span>
-                        </div>
+                  <div className="flex flex-col min-h-0">
+                    {/* Category chart — click a category to filter the unique failing tests below */}
+                    <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                      <button
+                        onClick={() => setAiCategory('all')}
+                        aria-pressed={aiCategory === 'all'}
+                        className={`w-full flex items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors ${
+                          aiCategory === 'all'
+                            ? 'border-rose-500/50 bg-rose-500/10 text-rose-200'
+                            : 'border-pw-border/60 text-slate-400 hover:text-slate-200 hover:border-pw-border'
+                        }`}>
+                        <span className="text-[9px] font-bold uppercase tracking-[0.14em]">All Categories</span>
+                        <span className="ml-auto text-[9px] font-extrabold tabular-nums text-slate-300">{totalUniqueFailures} unique · 100%</span>
                       </button>
-                    ))}
+                      {aiRootCause.map((r) => {
+                        const selected = aiCategory === r.name;
+                        const pct = Math.round((r.count / Math.max(totalUniqueFailures, 1)) * 100);
+                        return (
+                          <button key={r.name} onClick={() => setAiCategory((cur) => (cur === r.name ? 'all' : r.name))}
+                            aria-pressed={selected}
+                            title={`${r.count} unique failing test${r.count === 1 ? '' : 's'} in ${scopeLabel} — click to ${selected ? 'show all categories' : 'filter the list below'}`}
+                            className={`w-full text-left rounded-lg border px-2 py-1.5 transition-colors ${
+                              selected
+                                ? 'border-rose-500/50 bg-pw-navy/80 ring-1 ring-rose-500/40'
+                                : 'border-transparent hover:border-pw-border hover:bg-pw-navy/60'
+                            }`}>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] text-slate-200 truncate">{r.name}</span>
+                              <span className="ml-auto flex items-baseline gap-1.5 shrink-0">
+                                <span className="text-[10px] font-extrabold text-rose-200 tabular-nums">{r.count}</span>
+                                <span className="text-[8px] text-slate-500 tabular-nums w-7 text-right">{pct}%</span>
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-2">
+                              <div className="bevel-track h-[7px] flex-1">
+                                <div className="bevel-fill bevel-fill-rose h-full" style={{ width: `${Math.max((r.count / Math.max(maxAiCount, 1)) * 100, 4)}%`, background: 'linear-gradient(180deg,#fda4af 0%,#f43f5e 45%,#9f1239 100%)' }} />
+                              </div>
+                              <span className="text-[8px] text-slate-500 w-11 text-right">unique</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Unique failing tests for the selected category in the active scope */}
+                    <div className="mt-1.5 pt-1.5 border-t border-pw-border/60 min-h-0">
+                      <p className="px-0.5 mb-1 text-[8px] font-bold uppercase tracking-[0.16em] text-slate-500 flex items-center gap-1.5">
+                        <span className="truncate">{aiCategory === 'all' ? 'All unique failing tests' : `Failing tests · ${aiCategory}`}</span>
+                        <span className="shrink-0 text-slate-600 tabular-nums">{visibleScopedFailures.length}</span>
+                      </p>
+                      <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                        {visibleScopedFailures.length === 0 ? (
+                          <p className="text-[9px] text-slate-500 text-center py-3">
+                            No {aiCategory === 'all' ? '' : `${aiCategory} `}failures in {scopeLabel}.
+                          </p>
+                        ) : (
+                          visibleScopedFailures.map((f) => (
+                            <div key={`${f.filePath}::${f.testTitle}::${f.browser}`} className="rounded-lg border border-pw-border/70 bg-pw-navy/60 px-2 py-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <p className="min-w-0 flex-1 text-[10px] font-medium text-slate-100 truncate" title={f.testTitle}>{f.testTitle}</p>
+                                {f.occurrenceCount > 1 && (
+                                  <span
+                                    className="shrink-0 text-[8px] font-bold text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded px-1.5 py-0.5 tabular-nums whitespace-nowrap"
+                                    title={`This unique test failed in ${f.occurrenceCount} of the runs inside ${scopeLabel}`}>
+                                    {f.occurrenceCount}x in scope
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[8px] font-mono text-slate-500 truncate" title={f.filePath}>
+                                {specDisplay(f.filePath, project?.rootPath)}
+                                <span className="text-slate-600"> · </span><span className="text-slate-400">{f.browser || 'browser'}</span>
+                                <span className="text-slate-600"> · </span><span className="text-rose-300/90 tabular-nums">{Math.round((f.confidence || 0) * 100)}% conf</span>
+                              </p>
+                              {f.probableRootCause && (
+                                <p className="mt-0.5 text-[9px] text-slate-400 leading-snug line-clamp-1" title={f.probableRootCause}>{f.probableRootCause}</p>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1006,44 +1093,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
-              {drawer.mode === 'tests' ? (
-                (drawer.tests ?? []).length === 0 ? (
-                  <p className="text-center text-xs text-slate-500 pt-10">No tests match this segment in the current scan.</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {(drawer.tests ?? []).map((t) => (
-                      <div key={t.id} className="rounded-lg border border-pw-border/70 bg-pw-navy/60 px-3 py-2 flex items-start gap-2.5">
-                        <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${STATUS_DOT[t.lastStatus ?? 'pending']}`} title={t.lastStatus ?? 'unknown'} />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[11px] font-medium text-slate-100 leading-snug">{t.fullTitle || t.title}</p>
-                          <p className="mt-0.5 text-[9px] font-mono text-slate-500 truncate" title={t.relativePath}>{t.relativePath}</p>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-[10px] text-slate-300 tabular-nums">{fmtDrawerTime(t.lastDurationMs)}</p>
-                          {(t.retryCount ?? 0) > 0 && <p className="text-[8px] font-semibold text-amber-400">retry ×{t.retryCount}</p>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )
+              {(drawer.tests ?? []).length === 0 ? (
+                <p className="text-center text-xs text-slate-500 pt-10">No tests match this segment in the current scan.</p>
               ) : (
-                (drawer.failures ?? []).length === 0 ? (
-                  <p className="text-center text-xs text-slate-500 pt-10">No failure records in this category.</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {(drawer.failures ?? []).map((f) => (
-                      <div key={f.id} className="rounded-lg border border-pw-border/70 bg-pw-navy/60 px-3 py-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <p className="text-[11px] font-medium text-slate-100 leading-snug">{f.testTitle}</p>
-                          <span className="shrink-0 text-[8px] font-bold uppercase tracking-wide text-rose-300 border border-rose-500/40 bg-rose-500/10 rounded px-1.5 py-0.5">{f.browser || 'browser'}</span>
-                        </div>
-                        <p className="mt-1 text-[9px] font-mono text-slate-500 truncate" title={f.filePath}>{f.folderPath || f.filePath}</p>
-                        {f.errorMessage && <p className="mt-1 text-[9px] text-rose-200/80 leading-snug line-clamp-2">{f.errorMessage}</p>}
-                        <p className="mt-1 text-[8px] text-slate-500 tabular-nums">{fmtDateTime(f.createdAt)}{f.environment ? ` · ${f.environment}` : ''}</p>
+                <div className="space-y-1.5">
+                  {(drawer.tests ?? []).map((t) => (
+                    <div key={t.id} className="rounded-lg border border-pw-border/70 bg-pw-navy/60 px-3 py-2 flex items-start gap-2.5">
+                      <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${STATUS_DOT[t.lastStatus ?? 'pending']}`} title={t.lastStatus ?? 'unknown'} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-medium text-slate-100 leading-snug">{t.fullTitle || t.title}</p>
+                        <p className="mt-0.5 text-[9px] font-mono text-slate-500 truncate" title={t.relativePath}>{t.relativePath}</p>
                       </div>
-                    ))}
-                  </div>
-                )
+                      <div className="text-right shrink-0">
+                        <p className="text-[10px] text-slate-300 tabular-nums">{fmtDrawerTime(t.lastDurationMs)}</p>
+                        {(t.retryCount ?? 0) > 0 && <p className="text-[8px] font-semibold text-amber-400">retry ×{t.retryCount}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarPlus, Trash2, KeyRound, Save, Zap } from 'lucide-react';
+import { CalendarPlus, Trash2, KeyRound, Save } from 'lucide-react';
 import { AppSettings, FlakyTestMetric, ProjectConfig, ScheduleConfig } from '@shared/types';
 import { formatMinutes } from '@shared/format';
 
@@ -353,60 +353,7 @@ export const SettingsPage: React.FC = () => {
         {savedNotice && <div className="text-emerald-400">Settings persisted securely.</div>}
       </div>
 
-      {/* ── Real-Time Runtime Self-Healing ─────────────────────────────────── */}
-      <div className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4 text-xs">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-amber-400 flex items-center gap-2">
-              <Zap className="w-4 h-4" /> Enable Real-Time Runtime Self-Healing (Locators &amp; Timeouts)
-            </h2>
-            <p className="text-slate-400 mt-1.5 leading-relaxed">
-              Injects a lightweight, non-destructive preload into Playwright worker processes. When a locator no longer resolves,
-              the engine re-attaches it <em>mid-step</em> — fingerprint tiers (test-id → role+name → label → placeholder → text) run fully offline —
-              and recorded timeouts get an adaptive sync wait (+5000&nbsp;ms after dismissing blocking modals) with one honest retry.
-              {' '}<strong className="text-slate-200">Assertion (<span className="font-mono">expect()</span>) value mismatches are never healed</strong> — real app defects stay red.
-            </p>
-            <ul className="mt-2 space-y-1 text-[11px] text-slate-500">
-              <li>• Heals are recorded in <strong className="text-slate-300">AI Self-Healing → Runtime Locator &amp; Timeout Healing History</strong> with one-click source sync (timestamped backup first).</li>
-              <li>• An optional AI tier (<span className="font-mono">PACC_HEAL_LLM_URL</span> + <span className="font-mono">PACC_HEAL_API_KEY</span> env vars, 4s timeout) suggests a replacement locator from the live DOM.</li>
-              <li>• Requires the locator to have succeeded at least once before (fingerprint baseline). No baseline → no fingerprint heal; the test fails as usual.</li>
-            </ul>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={settings.runtimeHealingEnabled !== false}
-            aria-label="Toggle real-time runtime self-healing"
-            onClick={async () => {
-              const next = { ...settings, runtimeHealingEnabled: settings.runtimeHealingEnabled === false };
-              setSettings(next);
-              try {
-                const saved = await window.pwControlCenter.saveSettings(next);
-                setSettings(saved);
-                setSavedNotice(true);
-              } catch (err: any) {
-                setSettings({ ...settings }); // roll back the optimistic toggle
-                console.error('[ControlCenter] Failed to save runtime healing setting:', err);
-              }
-            }}
-            className={`relative w-12 h-6 rounded-full shrink-0 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-amber-500/50 ${
-              settings.runtimeHealingEnabled !== false ? 'bg-emerald-600' : 'bg-slate-700'
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 ${
-                settings.runtimeHealingEnabled !== false ? 'translate-x-6' : 'translate-x-0'
-              }`}
-            />
-          </button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-[9px] font-bold tracking-wide">
-          <span className="px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300">DEFAULT: ON</span>
-          <span className="px-2 py-0.5 rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-300">OFFLINE FINGERPRINT TIERS</span>
-          <span className="px-2 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/10 text-violet-300">OPTIONAL LLM TIER (ENV-GATED)</span>
-          <span className="px-2 py-0.5 rounded-full border border-rose-500/40 bg-rose-500/10 text-rose-300">NEVER HEALS expect()</span>
-        </div>
-      </div>
     </div>
   );
 };
+

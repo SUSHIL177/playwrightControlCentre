@@ -255,8 +255,6 @@ export interface AppSettings {
   flakyMinRuns: number;
   theme: 'dark' | 'light';
   ai: AIProviderSettings;
-  /** Real-time runtime self-healing for locators & navigation/action timeouts (default ON). */
-  runtimeHealingEnabled: boolean;
 }
 
 export interface GitImportRequest {
@@ -470,37 +468,11 @@ export interface ExportAuditResult {
   fileName?: string;
 }
 
-export type RuntimeHealType = 'locator' | 'timeout';
-export type RuntimeHealStrategy = 'fingerprint_heuristic' | 'ai_dom_recovery' | 'adaptive_sync_wait';
-export type RuntimeHealOutcome = 'healed_passed' | 'heal_failed';
-
-/** One structured runtime-healing observation recorded during an execution batch. */
-export interface RuntimeHealingEvent {
-  id: string;
-  executionId: string;
-  projectId: string | null;
-  specFile: string | null;
-  lineNumber: number | null;
-  testTitle: string | null;
-  healType: RuntimeHealType;
-  originalLocator: string | null;
-  healedLocator: string | null;
-  strategy: RuntimeHealStrategy | string;
-  /** 0..1 — deterministic tier confidence assigned by the runtime engine. */
-  confidence: number;
-  /** 'healed_passed' → the step re-executed successfully under the hood. */
-  outcome: RuntimeHealOutcome;
-  /** Extra engine diagnostics (tier used / readyState probe / failure detail). */
-  detail: string | null;
-  /** True once "Sync to Source File" rewrote the user's spec/POM. */
-  sourceSynced: boolean;
-  timestamp: string;
-}
-
-export interface SyncHealedLocatorResult {
-  ok: boolean;
-  message: string;
-  backupPath?: string;
-  /** Absolute path of the file that was patched (when ok). */
-  file?: string;
+/** Result of a full project re-scan (metadata + test re-discovery). */
+export interface ProjectRescanResult {
+  project: ProjectConfig;
+  /** Number of tests re-discovered across the whole test directory. */
+  testCount: number;
+  /** Number of distinct spec files those tests live in. */
+  specCount: number;
 }

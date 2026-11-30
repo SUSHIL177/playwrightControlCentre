@@ -21,7 +21,6 @@ const DEFAULT_SETTINGS = {
         analysisEnabled: true,
         healingEnabled: true,
     },
-    runtimeHealingEnabled: true,
 };
 class SettingsService {
     getSettings() {

@@ -2,17 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles, Wrench, Check, X, RotateCcw, PlayCircle, ShieldAlert,
   ChevronDown, ChevronRight, Terminal, FlaskConical, AlertTriangle,
-  Eye, Loader2, Trash2, Zap, FileCode2, RefreshCw, ShieldCheck, TimerReset, MousePointerClick,
+  Eye, Loader2, Trash2,
 } from 'lucide-react';
-import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, NavRoute, RuntimeHealingEvent } from '@shared/types';
+import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, NavRoute } from '@shared/types';
 
 interface FailureAndHealingPageProps {
   mode: 'failures' | 'healing' | 'code-fix';
   failures: FailureAnalysisRecord[];
   proposals: HealingProposal[];
   latestBatchId?: string;
-  /** Required for the Runtime Locator & Timeout Healing History table. */
-  projectId?: string;
   onRefresh: () => Promise<void>;
   /** Switch routes (used to jump to the proposal screen right after generation). */
   onNavigate?: (route: NavRoute) => void;
@@ -25,7 +23,6 @@ export const FailureAndHealingPage: React.FC<FailureAndHealingPageProps> = ({
   failures,
   proposals,
   latestBatchId,
-  projectId,
   onRefresh,
   onNavigate,
   onRunHeadedSpec,
@@ -532,7 +529,6 @@ export const FailureAndHealingPage: React.FC<FailureAndHealingPageProps> = ({
         </div>
       )}
 
-      <RuntimeHealingHistory projectId={projectId} />
     </div>
   );
 };
@@ -706,227 +702,3 @@ const ProgressPanel: React.FC<{
   );
 };
 
-/* ── Runtime Locator & Timeout Healing History ─────────────────────────── */
-
-const strategyLabel = (s: string): string =>
-  s === 'ai_dom_recovery' ? 'AI DOM Recovery' : s === 'adaptive_sync_wait' ? 'Adaptive Sync Wait' : 'Fingerprint Heuristic';
-
-const confidenceTone = (c: number): string =>
-  c >= 0.8 ? 'text-emerald-300' : c >= 0.5 ? 'text-amber-300' : 'text-rose-300';
-
-const basenameSafe = (p?: string | null): string => {
-  if (!p) return '—';
-  const parts = String(p).replace(/\\/g, '/').split('/');
-  return parts[parts.length - 1] || p;
-};
-
-const RuntimeHealingHistory: React.FC<{ projectId?: string }> = ({ projectId }) => {
-  const [events, setEvents] = useState<RuntimeHealingEvent[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
-  const [syncMessage, setSyncMessage] = useState<{ id: string; ok: boolean; message: string } | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!projectId || typeof window.pwControlCenter?.listRuntimeHealingEvents !== 'function') {
-      setEvents([]);
-      return;
-    }
-    try {
-      const rows = await window.pwControlCenter.listRuntimeHealingEvents(projectId, 200);
-      setEvents(Array.isArray(rows) ? rows : []);
-      setError(null);
-    } catch (err: any) {
-      setError(err?.message || 'Unable to load the runtime healing history.');
-      setEvents([]);
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  // Re-read from the DB whenever the runtime emits a heal marker during a run.
-  useEffect(() => {
-    if (typeof window.pwControlCenter?.onRuntimeHealEvent !== 'function') return;
-    const unsub = window.pwControlCenter.onRuntimeHealEvent(() => {
-      load();
-    });
-    return () => {
-      try {
-        unsub?.();
-      } catch {
-        /* ignore */
-      }
-    };
-  }, [load]);
-
-  const handleSync = async (eventId: string) => {
-    if (typeof window.pwControlCenter?.syncHealedLocatorToCode !== 'function') return;
-    setSyncingId(eventId);
-    setSyncMessage(null);
-    try {
-      const res = await window.pwControlCenter.syncHealedLocatorToCode(eventId);
-      setSyncMessage({ id: eventId, ok: !!res?.ok, message: res?.message || 'Sync finished.' });
-      if (res?.ok) {
-        setEvents((prev) => (prev || []).map((e) => (e.id === eventId ? { ...e, sourceSynced: true } : e)));
-      }
-    } catch (err: any) {
-      setSyncMessage({ id: eventId, ok: false, message: err?.message || 'Sync to source failed.' });
-    } finally {
-      setSyncingId(null);
-    }
-  };
-
-  const healedCount = (events || []).filter((e) => e.outcome === 'healed_passed').length;
-  const failedCount = (events || []).filter((e) => e.outcome === 'heal_failed').length;
-
-  return (
-    <section className="bg-pw-panel border border-pw-border rounded-xl overflow-hidden">
-      <div className="w-full flex items-center justify-between gap-2 px-4 py-2.5">
-        <button onClick={() => setCollapsed((v) => !v)} className="flex items-center gap-2 min-w-0 text-left" aria-expanded={!collapsed}>
-          <Zap className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="text-xs font-bold text-white tracking-wide truncate">Runtime Locator &amp; Timeout Healing History</span>
-          <span className="text-[9px] font-bold text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-full px-2 py-0.5 whitespace-nowrap">
-            {healedCount} healed{failedCount > 0 ? ` · ${failedCount} failed` : ''}
-          </span>
-        </button>
-        <span className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={() => load()}
-            title="Reload runtime healing history"
-            aria-label="Reload runtime healing history"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => setCollapsed((v) => !v)} aria-label="Toggle history table" className="p-1.5 text-slate-500 hover:text-slate-200">
-            <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${collapsed ? '' : 'rotate-180'}`} />
-          </button>
-        </span>
-      </div>
-
-      {!collapsed && (
-        <div className="border-t border-pw-border">
-          {error && (
-            <div className="px-4 py-2 text-[11px] text-rose-300 bg-rose-500/10 border-b border-rose-500/30">{error}</div>
-          )}
-          {events === null ? (
-            <div className="px-4 py-6 text-center text-xs text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin inline-block mr-2 align-[-2px]" /> Loading runtime heal events…
-            </div>
-          ) : events.length === 0 ? (
-            <div className="px-4 py-6 text-center text-xs text-slate-500">
-              No runtime heals recorded yet. With <strong className="text-slate-300">Runtime Self-Healing</strong> armed (Settings → AI Provider),
-              every healed — or heal-failed — step lands here automatically during a run.
-            </div>
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px] min-w-[880px]">
-                  <thead>
-                    <tr className="text-left text-[9px] uppercase tracking-[0.14em] text-slate-500 border-b border-pw-border">
-                      <th className="px-3 py-2 font-semibold">Timestamp</th>
-                      <th className="px-3 py-2 font-semibold">Test / Spec</th>
-                      <th className="px-3 py-2 font-semibold">Type</th>
-                      <th className="px-3 py-2 font-semibold">Original → Healed</th>
-                      <th className="px-3 py-2 font-semibold">Strategy</th>
-                      <th className="px-3 py-2 font-semibold">Conf.</th>
-                      <th className="px-3 py-2 font-semibold">Outcome</th>
-                      <th className="px-3 py-2 font-semibold text-right">Source</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {events.map((evt) => {
-                      const healed = evt.outcome === 'healed_passed';
-                      const isLocator = evt.healType === 'locator';
-                      return (
-                        <tr key={evt.id} className="border-b border-pw-border/50 align-top hover:bg-white/[0.02]">
-                          <td className="px-3 py-2 text-slate-400 whitespace-nowrap tabular-nums">
-                            {new Date(evt.timestamp).toLocaleString(undefined, {
-                              month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-                            })}
-                          </td>
-                          <td className="px-3 py-2 max-w-[180px]">
-                            <div className="text-slate-200 truncate" title={evt.testTitle || undefined}>{evt.testTitle || '—'}</div>
-                            <div className="text-[9px] text-slate-500 font-mono truncate mt-0.5" title={evt.specFile || undefined}>
-                              {basenameSafe(evt.specFile)}{evt.lineNumber ? `:${evt.lineNumber}` : ''}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            {isLocator ? (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-sky-300 border border-sky-500/40 bg-sky-500/10 rounded-full px-2 py-0.5">
-                                <MousePointerClick className="w-3 h-3" /> LOCATOR
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-violet-300 border border-violet-500/40 bg-violet-500/10 rounded-full px-2 py-0.5">
-                                <TimerReset className="w-3 h-3" /> TIMEOUT
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 max-w-[260px]">
-                            <div className="font-mono text-[10px] text-rose-300/90 truncate" title={evt.originalLocator || undefined}>
-                              {evt.originalLocator || '—'}
-                            </div>
-                            <div className="font-mono text-[10px] text-emerald-300/90 truncate mt-0.5" title={evt.healedLocator || undefined}>
-                              → {evt.healedLocator || '—'}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 text-slate-300 whitespace-nowrap" title={evt.detail || undefined}>
-                            {strategyLabel(evt.strategy)}
-                          </td>
-                          <td className={`px-3 py-2 tabular-nums font-semibold whitespace-nowrap ${confidenceTone(evt.confidence)}`}>
-                            {Math.round((evt.confidence || 0) * 100)}%
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            {healed ? (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5" title={evt.detail || undefined}>
-                                <ShieldCheck className="w-3 h-3" /> Test Passed at Runtime
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-rose-300 border border-rose-500/40 bg-rose-500/10 rounded-full px-2 py-0.5" title={evt.detail || undefined}>
-                                Heal Failed
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
-                            {!isLocator ? (
-                              <span className="text-slate-600 text-[10px]" title="Adaptive timeout retries carry no source expression to sync">—</span>
-                            ) : evt.sourceSynced ? (
-                              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-300">
-                                <Check className="w-3.5 h-3.5" /> Synced
-                              </span>
-                            ) : (
-                              <button
-                                onClick={() => handleSync(evt.id)}
-                                disabled={syncingId === evt.id}
-                                title="Rewrite the locator in your spec/page object (timestamped backup first)"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-[9px] font-bold tracking-wide transition-colors"
-                              >
-                                {syncingId === evt.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileCode2 className="w-3 h-3" />}
-                                Sync to Source File
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              {syncMessage && (
-                <div className={`px-4 py-2 text-[10px] border-t border-pw-border ${syncMessage.ok ? 'text-emerald-300 bg-emerald-500/10' : 'text-rose-300 bg-rose-500/10'}`}>
-                  {syncMessage.ok ? '✓' : '✗'} {syncMessage.message}
-                </div>
-              )}
-            </>
-          )}
-          <div className="px-4 py-2 border-t border-pw-border text-[9px] text-slate-500 leading-snug">
-            Captured live during runs with Runtime Self-Healing armed. Assertion (<span className="font-mono">expect()</span>) value mismatches are never healed —
-            genuine application defects stay red. Locator syncs back up your source after a timestamped backup to <span className="font-mono">.pw-control-center-backups/</span>.
-          </div>
-        </div>
-      )}
-    </section>
-  );
-};

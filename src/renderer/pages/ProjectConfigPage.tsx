@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { FolderOpen, RefreshCw, Trash2, CheckCircle2, AlertTriangle, XCircle, GitBranch, KeyRound, Loader2, ShieldCheck, Info } from 'lucide-react';
-import { ProjectConfig } from '@shared/types';
+import { ProjectConfig, ProjectRescanResult } from '@shared/types';
 import { DESKTOP_CAPS, fetchCapabilities, type WebCapabilities } from '../webMode';
 
 interface ProjectConfigPageProps {
@@ -8,6 +8,8 @@ interface ProjectConfigPageProps {
   activeProject: ProjectConfig | null;
   onSelectProject: (p: ProjectConfig) => void;
   onRefreshProjects: () => Promise<void>;
+  /** Called after a successful re-scan so the app can refresh activeProject/testTree/allTests everywhere. */
+  onRescanComplete?: (projectId: string) => Promise<void> | void;
 }
 
 export const ProjectConfigPage: React.FC<ProjectConfigPageProps> = ({
@@ -15,10 +17,13 @@ export const ProjectConfigPage: React.FC<ProjectConfigPageProps> = ({
   activeProject,
   onSelectProject,
   onRefreshProjects,
+  onRescanComplete,
 }) => {
   const [manualPath, setManualPath] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rescanningId, setRescanningId] = useState<string | null>(null);
+  const [rescanNotice, setRescanNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [caps, setCaps] = useState<WebCapabilities>(DESKTOP_CAPS);
   const [gitUrl, setGitUrl] = useState('');
@@ -93,6 +98,28 @@ export const ProjectConfigPage: React.FC<ProjectConfigPageProps> = ({
       setError(e.message || 'Failed to import project.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRescan = async (p: ProjectConfig) => {
+    if (rescanningId) return; // one scan at a time — duplicates would race the SQLite upsert
+    setRescanningId(p.id);
+    setRescanNotice(null);
+    try {
+      const result = (await window.pwControlCenter.rescanProject(p.id)) as ProjectRescanResult | undefined;
+      await onRefreshProjects();
+      await onRescanComplete?.(p.id);
+      const testCount = result?.testCount ?? 0;
+      const specCount = result?.specCount ?? 0;
+      setRescanNotice({
+        ok: true,
+        text: `Re-scanned ${result?.project?.name ?? p.name}: ${testCount} test${testCount === 1 ? '' : 's'} discovered across ${specCount} spec${specCount === 1 ? '' : 's'} — metadata & Playwright browsers re-detected, last scanned at ${new Date(result?.project?.lastScannedAt ?? Date.now()).toLocaleString()}.`,
+      });
+    } catch (err: any) {
+      console.error('[ControlCenter] Re-scan failed:', err);
+      setRescanNotice({ ok: false, text: `Re-scan of ${p.name} failed: ${err?.message || String(err)}` });
+    } finally {
+      setRescanningId(null);
     }
   };
 
@@ -219,6 +246,27 @@ export const ProjectConfigPage: React.FC<ProjectConfigPageProps> = ({
         {gitNote && <p className="text-[11px] text-emerald-300">{gitNote}</p>}
       </div>
 
+      {rescanNotice && (
+        <div
+          role="status"
+          className={`flex items-start gap-2 px-4 py-2.5 rounded-lg border text-xs ${
+            rescanNotice.ok
+              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+          }`}
+        >
+          {rescanNotice.ok ? (
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span>{rescanNotice.text}</span>
+          <button onClick={() => setRescanNotice(null)} aria-label="Dismiss re-scan notice" className="ml-auto text-current opacity-60 hover:opacity-100">
+            <XCircle className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {projects.map((p) => {
           const isSelected = activeProject?.id === p.id;
@@ -243,14 +291,17 @@ export const ProjectConfigPage: React.FC<ProjectConfigPageProps> = ({
 
                 <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                   <button
-                    onClick={async () => {
-                      await window.pwControlCenter.rescanProject(p.id);
-                      await onRefreshProjects();
-                    }}
-                    title="Re-scan Project"
-                    className="p-1.5 rounded hover:bg-slate-700 text-slate-300"
+                    onClick={() => handleRescan(p)}
+                    disabled={rescanningId === p.id}
+                    title={rescanningId === p.id ? 'Re-scanning project…' : 'Re-scan Project — re-read metadata & re-discover tests'}
+                    aria-label="Re-scan Project"
+                    className="p-1.5 rounded hover:bg-slate-700 disabled:opacity-70 disabled:cursor-wait text-slate-300"
                   >
-                    <RefreshCw className="w-4 h-4" />
+                    {rescanningId === p.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4" />
+                    )}
                   </button>
                   <button
                     onClick={async () => {

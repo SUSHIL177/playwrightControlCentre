@@ -47,7 +47,6 @@ export default function App() {
   const [proposals, setProposals] = useState<HealingProposal[]>([]);
   const [logs, setLogs] = useState<TerminalLogChunk[]>([]);
   const [isRunning, setIsRunning] = useState(false);
-  const [runtimeHealCount, setRuntimeHealCount] = useState(0);
   const [executionVersion, setExecutionVersion] = useState(0);
 
   useEffect(() => {
@@ -97,6 +96,26 @@ export default function App() {
     setProposals(proposalList);
   }, []);
 
+  // Called by ProjectConfigPage after a successful re-scan: swap in the fresh project
+  // metadata (lastScannedAt, browsers, scripts...) and force a full data refresh so the
+  // Dashboard, Test Explorer and Reports all reflect the re-discovered suite.
+  const handleRescanComplete = useCallback(async (projectId: string) => {
+    try {
+      const list: ProjectConfig[] = await window.pwControlCenter.listProjects();
+      setProjects(list);
+      const fresh = list.find((p: ProjectConfig) => p.id === projectId);
+      if (fresh) {
+        // New object reference even for the same id -> effect below reloads tree/tests/batches/failures.
+        setActiveProject(fresh);
+      } else {
+        await loadProjectData(projectId);
+      }
+    } catch (err) {
+      console.error('[ControlCenter] Failed to refresh projects after re-scan:', err);
+      await loadProjectData(projectId);
+    }
+  }, [loadProjectData]);
+
   useEffect(() => {
     loadProjects();
   }, [loadProjects]);
@@ -115,41 +134,15 @@ export default function App() {
   }, [activeProject, loadProjectData]);
 
   useEffect(() => {
-    if (typeof window.pwControlCenter?.onRuntimeHealEvent !== 'function') return;
-    const unsub = window.pwControlCenter.onRuntimeHealEvent((evt) => {
-      if (evt && evt.outcome === 'healed_passed') {
-        setRuntimeHealCount((c) => c + 1);
-      }
-    });
-    return () => {
-      try {
-        unsub?.();
-      } catch {
-        /* ignore */
-      }
-    };
-  }, []);
-
-  useEffect(() => {
     const unsubLog = window.pwControlCenter.onTerminalLog((chunk) => {
       setLogs((prev) => [...prev.slice(-2000), chunk]);
     });
     const unsubDone = window.pwControlCenter.onExecutionCompleted(async (completedBatch: ExecutionBatch | undefined) => {
       setIsRunning(false);
-      // Auto-populate Failure Intelligence after a run so the failure chart and Sidebar badge
-      // are fresh. Stay offline-safe: only auto-analyze with the deterministic local engine;
-      // when an external AI provider is configured we leave analysis to the manual button.
-      if (completedBatch && completedBatch.failed > 0 && activeProject && completedBatch.projectId === activeProject.id) {
-        try {
-          const settings = await window.pwControlCenter.getSettings().catch(() => null);
-          const autoAnalyzeSafe = !settings || settings.ai.provider === 'heuristic_offline' || !settings.ai.analysisEnabled;
-          if (autoAnalyzeSafe) {
-            await window.pwControlCenter.analyzeBatchFailures(completedBatch.id);
-          }
-        } catch (err) {
-          console.error('[ControlCenter] Auto failure analysis failed:', err);
-        }
-      }
+      // Failure analysis now happens server-side BEFORE the completion event is broadcast
+      // (ExecutionEngineService auto-analyzes when failed > 0), so failure_analyses is
+      // already persisted — this reload picks it up along with batches/tests.
+      void completedBatch;
       if (activeProject) {
         await loadProjectData(activeProject.id);
       }
@@ -169,7 +162,6 @@ export default function App() {
     // must not bleed into this one (the error path still appends its own message).
     setLogs([]);
     setIsRunning(true);
-    setRuntimeHealCount(0);
     try {
       const started = await window.pwControlCenter.startExecution({
         projectId: activeProject.id,
@@ -269,7 +261,6 @@ export default function App() {
               tests={allTests}
               batches={batches}
               failures={failures}
-              runtimeHealCount={runtimeHealCount}
               onRefresh={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}
@@ -291,6 +282,7 @@ export default function App() {
               activeProject={activeProject}
               onSelectProject={setActiveProject}
               onRefreshProjects={loadProjects}
+              onRescanComplete={handleRescanComplete}
             />
           )}
 
@@ -323,7 +315,6 @@ export default function App() {
               onClear={() => setLogs([])}
               onStopExecution={() => window.pwControlCenter.stopExecution()}
               fullPage
-              runtimeHealedCount={runtimeHealCount}
             />
           )}
 
@@ -333,7 +324,6 @@ export default function App() {
               failures={failures}
               proposals={proposals}
               latestBatchId={batches[0]?.id}
-              projectId={activeProject?.id}
               onRefresh={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}
@@ -412,7 +402,6 @@ export default function App() {
             isRunning={isRunning}
             onClear={() => setLogs([])}
             onStopExecution={() => window.pwControlCenter.stopExecution()}
-            runtimeHealedCount={runtimeHealCount}
           />
         )}
       </div>
