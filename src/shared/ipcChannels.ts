@@ -68,4 +68,8 @@ export const IPC = {
   SETTINGS_SAVE: 'settings:save',
   SETTINGS_SAVE_API_KEY: 'settings:save-api-key',
   SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
+
+  RUNTIME_HEAL_EVENT: 'runtime-heal:event',
+  RUNTIME_HEALING_LIST: 'runtime-healing:list',
+  RUNTIME_HEALING_SYNC_SOURCE: 'runtime-healing:sync-source',
 } as const;

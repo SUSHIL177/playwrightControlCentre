@@ -139,6 +139,7 @@ const settings = {
   flakyMinRuns: 3,
   theme: 'dark',
   ai: { provider: 'openai', apiKeyConfigured: true, model: 'gpt-4o-mini', endpoint: '', analysisEnabled: true, healingEnabled: true },
+  runtimeHealingEnabled: true,
 };
 
 // ── jsdom ────────────────────────────────────────────────────────────────────
@@ -210,6 +211,24 @@ let auditReport = {
     },
   ],
 };
+const runtimeHealEvent = {
+  id: 'rhe-1',
+  executionId: 'RUN-0007-20261123-071240-AB12',
+  projectId: 'p1',
+  specFile: '/fixture/tests/checkout.spec.ts',
+  lineNumber: 5,
+  testTitle: 'checkout flow',
+  healType: 'locator',
+  originalLocator: "page.getByRole('button', { name: 'Submit' })",
+  healedLocator: "page.getByTestId('submit-order')",
+  strategy: 'fingerprint_heuristic',
+  confidence: 0.98,
+  outcome: 'healed_passed',
+  detail: 'getByTestId',
+  sourceSynced: false,
+  timestamp: '2026-11-30T07:12:44.000Z',
+};
+const runtimeSyncCalls = [];
 const mock = {
   browseDirectory: async () => '/fixture',
   importProject: async () => null,
@@ -258,6 +277,9 @@ const mock = {
   revealArtifact: async () => undefined,
   listFailures: async () => [FAILURE],
   listProposals: async () => proposalList,
+  listRuntimeHealingEvents: async () => [{ ...runtimeHealEvent }],
+  syncHealedLocatorToCode: async (eventId) => { runtimeSyncCalls.push(eventId); return { ok: true, message: 'Synced to tests/checkout.spec.ts (exact match). Backup saved to .pw-control-center-backups/runtime-heal-2026/tests/checkout.spec.ts.', backupPath: '.pw-control-center-backups/runtime-heal-2026/tests/checkout.spec.ts', file: '/fixture/tests/checkout.spec.ts' }; },
+  onRuntimeHealEvent: () => () => {},
   analyzeBatchFailures: async () => [FAILURE],
   generateHealingProposal: async () => {
     proposalState = { ...proposalState, validationStatus: 'validated_pass' };
@@ -348,7 +370,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Execution Scope toolbar renders (Latest Run default)', bodyText().includes('Latest Run (1)') && bodyText().includes('Last 5 Runs') && bodyText().includes('Last 15 Runs') && bodyText().includes('All Runs'));
   check('Browser filter renders Chromium/Firefox/WebKit', ['Chromium', 'Firefox', 'WebKit'].every((t) => bodyText().includes(t)));
   check('Trend chart renders 95% SLA benchmark', /Pass Rate vs SLA/i.test(bodyText()) && bodyText().includes('SLA 95%'));
-  check('Segmented composition bar renders stat pills', /Latest Batch Composition/i.test(bodyText()) && /Passed/i.test(bodyText()));
+  check('Segmented composition bar renders stat pills', /Latest Run Composition/i.test(bodyText()) && /Passed/i.test(bodyText()));
   check('Batch Execution History renders stacked columns', /Batch Execution History/i.test(bodyText()));
   check('Folder Health panel renders bevel rows', /Folder Health/i.test(bodyText()));
 
@@ -455,6 +477,16 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   if (approveBtn) { click(approveBtn); await flush(400); }
   check('post-approval Run Headed option appears', !!findButton('Run Headed'));
 
+  // Runtime Locator & Timeout Healing History — table + source sync
+  check('runtime healing history section renders', /Runtime Locator & Timeout Healing History/i.test(bodyText()));
+  check('runtime heal shows original → healed locators', bodyText().includes("page.getByTestId('submit-order')"));
+  check('runtime heal renders strategy + confidence', /Fingerprint Heuristic/i.test(bodyText()) && bodyText().includes('98%'));
+  check('runtime heal outcome badge renders', /Test Passed at Runtime/i.test(bodyText()));
+  const syncBtn = findButton('Sync to Source File');
+  check('sync to source action offered', !!syncBtn);
+  if (syncBtn) { click(syncBtn); await flush(300); }
+  check('sync to source reports success', runtimeSyncCalls.length === 1 && /Synced to tests\/checkout\.spec\.ts/.test(bodyText()));
+
   // Remaining routes mount
   for (const [label, marker] of [
     ['Execution Center', /Execution Center/i],
@@ -473,6 +505,12 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
       check('Execution Center shows Stop Running Batch while running', bodyText().includes('Stop Running Batch'));
     }
   }
+
+  // Settings — Real-Time Runtime Self-Healing toggle (default ON)
+  nav('Settings'); await flush();
+  const runtimeToggle = window.document.querySelector('[role="switch"][aria-label="Toggle real-time runtime self-healing"]');
+  check('runtime self-healing toggle renders, default ON', !!runtimeToggle && runtimeToggle.getAttribute('aria-checked') === 'true');
+  check('runtime self-healing copy renders', /Real-Time Runtime Self-Healing/i.test(bodyText()) && /never healed/i.test(bodyText()));
 
   // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
   nav('Framework Auditor'); await flush(300);

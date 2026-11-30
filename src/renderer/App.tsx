@@ -47,6 +47,7 @@ export default function App() {
   const [proposals, setProposals] = useState<HealingProposal[]>([]);
   const [logs, setLogs] = useState<TerminalLogChunk[]>([]);
   const [isRunning, setIsRunning] = useState(false);
+  const [runtimeHealCount, setRuntimeHealCount] = useState(0);
   const [executionVersion, setExecutionVersion] = useState(0);
 
   useEffect(() => {
@@ -114,6 +115,22 @@ export default function App() {
   }, [activeProject, loadProjectData]);
 
   useEffect(() => {
+    if (typeof window.pwControlCenter?.onRuntimeHealEvent !== 'function') return;
+    const unsub = window.pwControlCenter.onRuntimeHealEvent((evt) => {
+      if (evt && evt.outcome === 'healed_passed') {
+        setRuntimeHealCount((c) => c + 1);
+      }
+    });
+    return () => {
+      try {
+        unsub?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const unsubLog = window.pwControlCenter.onTerminalLog((chunk) => {
       setLogs((prev) => [...prev.slice(-2000), chunk]);
     });
@@ -152,6 +169,7 @@ export default function App() {
     // must not bleed into this one (the error path still appends its own message).
     setLogs([]);
     setIsRunning(true);
+    setRuntimeHealCount(0);
     try {
       const started = await window.pwControlCenter.startExecution({
         projectId: activeProject.id,
@@ -251,6 +269,7 @@ export default function App() {
               tests={allTests}
               batches={batches}
               failures={failures}
+              runtimeHealCount={runtimeHealCount}
               onRefresh={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}
@@ -304,6 +323,7 @@ export default function App() {
               onClear={() => setLogs([])}
               onStopExecution={() => window.pwControlCenter.stopExecution()}
               fullPage
+              runtimeHealedCount={runtimeHealCount}
             />
           )}
 
@@ -313,6 +333,7 @@ export default function App() {
               failures={failures}
               proposals={proposals}
               latestBatchId={batches[0]?.id}
+              projectId={activeProject?.id}
               onRefresh={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}
@@ -391,6 +412,7 @@ export default function App() {
             isRunning={isRunning}
             onClear={() => setLogs([])}
             onStopExecution={() => window.pwControlCenter.stopExecution()}
+            runtimeHealedCount={runtimeHealCount}
           />
         )}
       </div>

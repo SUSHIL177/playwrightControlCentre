@@ -15,6 +15,8 @@ import {
   GitImportRequest,
   HealingProgressEvent,
   RunHealthSnapshot,
+  RuntimeHealingEvent,
+  SyncHealedLocatorResult,
   ScheduleConfig,
   TerminalLogChunk,
 } from '../shared/types';
@@ -113,6 +115,18 @@ const controlCenterAPI = {
   getHealth: (): Promise<RunHealthSnapshot> => ipcRenderer.invoke(IPC.INTEL_GET_HEALTH),
   getBatchHealth: (projectId: string, batchId?: string): Promise<BatchHealthSummary | null> =>
     ipcRenderer.invoke(IPC.INTEL_GET_BATCH_HEALTH, projectId, batchId),
+
+  listRuntimeHealingEvents: (projectId: string, limit?: number): Promise<RuntimeHealingEvent[]> =>
+    ipcRenderer.invoke(IPC.RUNTIME_HEALING_LIST, projectId, limit),
+  syncHealedLocatorToCode: (eventId: string): Promise<SyncHealedLocatorResult> =>
+    ipcRenderer.invoke(IPC.RUNTIME_HEALING_SYNC_SOURCE, eventId),
+  onRuntimeHealEvent: (cb: (evt: RuntimeHealingEvent) => void) => {
+    const listener = (_: unknown, evt: RuntimeHealingEvent) => cb(evt);
+    ipcRenderer.on(IPC.RUNTIME_HEAL_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC.RUNTIME_HEAL_EVENT, listener);
+    };
+  },
 
   listSchedules: () => ipcRenderer.invoke(IPC.SCHEDULER_LIST),
   saveSchedule: (cfg: Omit<ScheduleConfig, 'id'> & { id?: string }) => ipcRenderer.invoke(IPC.SCHEDULER_SAVE, cfg),

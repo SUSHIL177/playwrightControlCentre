@@ -32,6 +32,7 @@ import {
   FileBarChart2,
   ChevronRight,
   Timer,
+  Zap,
 } from 'lucide-react';
 import { DiscoveredTest, ExecutionBatch, FailureAnalysisRecord, ProjectConfig, BrowserType, TestStatus } from '@shared/types';
 import { batchAxisLabel, batchFullLabel, batchShortLabel } from '../utils/batchFormat';
@@ -45,6 +46,8 @@ interface DashboardPageProps {
   failures: FailureAnalysisRecord[];
   onQuickRun: (workers: number, browsers: BrowserType[]) => void;
   onRefresh: () => Promise<void>;
+  /** Optional live/after-run count of runtime-healed steps in the current session. Hidden when 0. */
+  runtimeHealCount?: number;
 }
 
 /* ── Motion helpers ────────────────────────────────────────────────────────── */
@@ -262,6 +265,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   failures,
   onQuickRun,
   onRefresh,
+  runtimeHealCount = 0,
 }) => {
   const [reportError, setReportError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -300,6 +304,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   };
 
   // ── Filtered batch window (newest first → chronological for charts) ───────
+  // Every KPI / chart is bound to this window — never to raw `batches`.
   const sortedBatches = useMemo(
     () => [...batches].sort((a, b) => b.startTime.localeCompare(a.startTime)),
     [batches]
@@ -321,40 +326,53 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const chronological = useMemo(() => [...filteredBatches].reverse(), [filteredBatches]);
   const latest = filteredBatches[0];
 
-  // ── Scoped KPIs ───────────────────────────────────────────────────────────
+  // ── Scoped KPIs — aggregated across the filtered window ───────────────────
   const totalExecuted = filteredBatches.reduce((s, b) => s + b.totalTests, 0);
+  const scopePassed = filteredBatches.reduce((s, b) => s + b.passed, 0);
+  const scopeFailed = filteredBatches.reduce((s, b) => s + b.failed, 0);
+  const scopeFlaky = filteredBatches.reduce((s, b) => s + b.flaky, 0);
+  const scopeSkipped = filteredBatches.reduce((s, b) => s + b.skipped, 0);
+  const scopeExecuted = filteredBatches.reduce((s, b) => s + b.totalTests, 0);
+  const scopePassRate = scopeExecuted > 0 ? Math.round((scopePassed / scopeExecuted) * 100) : 0;
+  const scopeAvgDurationMin =
+    filteredBatches.length > 0
+      ? toMinutes(filteredBatches.reduce((s, b) => s + b.durationMs, 0) / filteredBatches.length, 1)
+      : 0;
 
-  const latestPassed = latest?.passed ?? 0;
-  const latestFailed = latest?.failed ?? 0;
-  const latestFlaky = latest?.flaky ?? 0;
-  const latestSkipped = latest?.skipped ?? 0;
-  const latestTotal = latest?.totalTests ?? 0;
-  const latestPassRate = latest && latest.totalTests > 0 ? Math.round((latest.passed / latest.totalTests) * 100) : 0;
-  const latestDurationMin = latest ? toMinutes(latest.durationMs, 1) : 0;
+  const compositionTitle =
+    timeRange === 'latest'
+      ? 'Latest Run Composition'
+      : timeRange === 'last5'
+        ? 'Last 5 Runs Composition'
+        : timeRange === 'last15'
+          ? 'Last 15 Runs Composition'
+          : 'All Runs Composition';
 
   const animDiscovered = useCountUp(tests.length);
-  const animPassed = useCountUp(latestPassed);
-  const animFailed = useCountUp(latestFailed);
-  const animRate = useCountUp(latestPassRate);
-  const animFlaky = useCountUp(latestFlaky);
-  const animDuration = useCountUp(latestDurationMin);
+  const animPassed = useCountUp(scopePassed);
+  const animFailed = useCountUp(scopeFailed);
+  const animRate = useCountUp(scopePassRate);
+  const animFlaky = useCountUp(scopeFlaky);
+  const animDuration = useCountUp(scopeAvgDurationMin);
 
 
   // ── Chart datasets ────────────────────────────────────────────────────────
+  // Composition aggregates passed/failed/flaky/skipped across the filtered scope
+  // (Latest Run → the latest batch; Last N / All → the whole window).
   const composition = useMemo(() => {
-    if (!latest) return { segments: [], total: 0 };
+    if (filteredBatches.length === 0) return { segments: [], total: 0 };
     const raw = [
-      { name: 'Passed' as const, value: latest.passed, hex: '#10b981', light: '#34d399', onDark: '#052e1f' },
-      { name: 'Failed' as const, value: latest.failed, hex: '#f43f5e', light: '#fb7185', onDark: '#3f0713' },
-      { name: 'Flaky' as const, value: latest.flaky, hex: '#f59e0b', light: '#fcd34d', onDark: '#3a2503' },
-      { name: 'Skipped' as const, value: latest.skipped, hex: '#64748b', light: '#94a3b8', onDark: '#f1f5f9' },
+      { name: 'Passed' as const, value: scopePassed, hex: '#10b981', light: '#34d399', onDark: '#052e1f' },
+      { name: 'Failed' as const, value: scopeFailed, hex: '#f43f5e', light: '#fb7185', onDark: '#3f0713' },
+      { name: 'Flaky' as const, value: scopeFlaky, hex: '#f59e0b', light: '#fcd34d', onDark: '#3a2503' },
+      { name: 'Skipped' as const, value: scopeSkipped, hex: '#64748b', light: '#94a3b8', onDark: '#f1f5f9' },
     ];
     const total = raw.reduce((s, x) => s + x.value, 0);
     const segments = raw
       .filter((s) => s.value > 0)
       .map((s) => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
     return { segments, total };
-  }, [latest]);
+  }, [filteredBatches, scopePassed, scopeFailed, scopeFlaky, scopeSkipped]);
 
   const columnData = useMemo(
     () =>
@@ -445,7 +463,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       tone,
       mode: 'tests',
       tests: list,
-      statsStrip: latest ? `${batchShortLabel(latest)} — ${latest.passed} passed · ${latest.failed} failed · ${latest.flaky} flaky · ${latest.skipped} skipped` : undefined,
+      statsStrip: `${compositionTitle.replace(' Composition', '')} — ${scopePassed} passed · ${scopeFailed} failed · ${scopeFlaky} flaky · ${scopeSkipped} skipped`,
       reportPath,
     });
   };
@@ -473,9 +491,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
   };
 
-  const passBadgeTone = latestPassRate >= 90
+  const passBadgeTone = scopePassRate >= 90
     ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10'
-    : latestPassRate >= 70
+    : scopePassRate >= 70
       ? 'text-amber-300 border-amber-500/40 bg-amber-500/10'
       : 'text-rose-300 border-rose-500/40 bg-rose-500/10';
 
@@ -498,48 +516,59 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <div aria-hidden="true" className="pointer-events-none absolute -top-32 left-1/4 w-[520px] h-[320px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(56,189,248,0.08) 0%, transparent 70%)' }} />
       <div aria-hidden="true" className="pointer-events-none absolute top-48 -right-40 w-[440px] h-[380px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(52,211,153,0.06) 0%, transparent 70%)' }} />
 
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="relative flex flex-wrap items-center justify-between gap-2 pacc-animate-in">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-lg font-bold text-white tracking-tight leading-6">QA Automation Intelligence Overview</h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5">
+      {/* ── Header — action group is layout-locked: never wraps, never shifts ── */}
+      <div className="relative flex items-center justify-between gap-4 flex-nowrap pacc-animate-in">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-lg font-bold text-white tracking-tight leading-6 truncate">QA Automation Intelligence Overview</h1>
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE
             </span>
+            {runtimeHealCount > 0 && (
+              <span
+                className="inline-flex items-center gap-1 text-[9px] font-bold tracking-wide text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-full px-2 py-0.5 whitespace-nowrap"
+                title="Steps automatically repaired by the runtime self-healing engine during this session's runs"
+              >
+                <Zap className="w-3 h-3" /> {runtimeHealCount} Runtime Healed
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-slate-400 mt-0.5 truncate">
             Executive dashboard — telemetry from <span className="text-sky-400 font-mono">{project.name}</span>
             {' '}({filteredBatches.length} run{filteredBatches.length === 1 ? '' : 's'} in view · {totalExecuted.toLocaleString()} test executions)
           </p>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+          <span
+            aria-hidden={!refreshing && !refreshedAt}
+            className="hidden xl:inline-block w-32 text-right text-[10px] whitespace-nowrap overflow-hidden text-ellipsis"
+          >
+            {refreshing ? (
+              <span className="text-sky-300">Refreshing…</span>
+            ) : refreshedAt ? (
+              <span className="text-slate-500">Updated {refreshedAt.toLocaleTimeString(undefined, { hour12: false })}</span>
+            ) : null}
+          </span>
           <button
             onClick={handleRefresh}
             disabled={refreshing}
             title="Refresh Dashboard Telemetry"
             aria-label="Refresh Dashboard Telemetry"
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 disabled:cursor-wait text-slate-200 transition-colors"
+            className="w-8 h-8 flex items-center justify-center shrink-0 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 disabled:cursor-wait text-slate-200 transition-colors"
           >
             {refreshing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
           </button>
-          {refreshing ? (
-            <span className="text-[10px] text-sky-300">Refreshing…</span>
-          ) : refreshedAt ? (
-            <span className="text-[10px] text-slate-500 hidden md:inline">
-              Telemetry refreshed at {refreshedAt.toLocaleTimeString(undefined, { hour12: false })}
-            </span>
-          ) : null}
           {latest && (
             <button
               onClick={() => openReport(latest.htmlReportPath)}
-              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors shadow-[0_0_16px_-6px_rgba(56,189,248,0.55)]"
+              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors shadow-[0_0_16px_-6px_rgba(56,189,248,0.55)] whitespace-nowrap"
             >
               <ExternalLink className="w-3.5 h-3.5" /> Open Latest HTML Report
             </button>
           )}
           <button
             onClick={() => setWorkersModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_16px_-6px_rgba(52,211,153,0.55)] transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_16px_-6px_rgba(52,211,153,0.55)] transition-colors whitespace-nowrap"
           >
             <Play className="w-3.5 h-3.5 fill-current" /> Run Full Regression
           </button>
@@ -693,7 +722,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               latestValue={animFailed} latestFormat={fmtInt} />
             <KpiTile tone="kpi-tone-amber" label="Flaky / Skipped" delayMs={240}
               icon={<Activity className="w-4 h-4 text-amber-400" />}
-              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[10px] font-semibold text-slate-500">/{latestSkipped}</span>} />
+              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[10px] font-semibold text-slate-500">/{scopeSkipped}</span>} />
             <KpiTile tone="kpi-tone-indigo" label="Avg Duration" delayMs={300}
               icon={<Clock className="w-4 h-4 text-indigo-400" />}
               latestValue={animDuration} latestFormat={(v) => fmtFixed(v, 1)} latestSuffix={<span className="text-[9px] font-semibold text-slate-500"> min</span>} />
@@ -706,7 +735,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[10px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-[3px] bg-gradient-to-br from-sky-400 to-sky-700 shadow-[0_0_8px_rgba(56,189,248,0.6)]" />
-                  Latest Batch Composition
+                  {compositionTitle}
                 </h2>
                 {latest && (
                   <button onClick={() => openReport(latest.htmlReportPath)} title="Open native Playwright HTML report"
@@ -717,14 +746,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
 
               {composition.total === 0 ? (
-                <p className="text-xs text-slate-500 mt-6 text-center">Latest run recorded 0 parsed test items.</p>
+                <p className="text-xs text-slate-500 mt-6 text-center">No parsed test items in the selected scope.</p>
               ) : (
                 <>
                   {/* Proportion bar — exact counts always legible */}
                   <div
                     className="mt-3 h-4 rounded-full overflow-hidden flex bg-slate-800/80 ring-1 ring-inset ring-white/10"
                     role="img"
-                    aria-label={`Latest run composition: ${composition.segments.map((s) => `${s.name} ${s.value} (${Math.round(s.pct)}%)`).join(', ')}`}
+                    aria-label={`${compositionTitle}: ${composition.segments.map((s) => `${s.name} ${s.value} (${Math.round(s.pct)}%)`).join(', ')}`}
                   >
                     {composition.segments.map((s) => (
                       <div
@@ -771,7 +800,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <span className="text-slate-600">· {latest ? batchFullLabel(latest) : ''}</span>
                     </span>
                     <span className={`inline-flex items-center gap-1 text-[9px] font-extrabold tracking-wide border rounded-full px-2 py-0.5 tabular-nums ${passBadgeTone}`}>
-                      <Activity className="w-3 h-3" /> {latestPassRate}% PASS
+                      <Activity className="w-3 h-3" /> {scopePassRate}% PASS
                     </span>
                   </div>
                 </>

@@ -14,6 +14,7 @@ import { SettingsService } from './services/SettingsService';
 import { ArtifactCatalogService } from './services/ArtifactCatalogService';
 import { SpecAnalysisService } from './services/SpecAnalysisService';
 import { frameworkAuditService } from './services/FrameworkAuditService';
+import { runtimeHealingService } from './services/RuntimeHealingService';
 import { runHealthService } from './services/RunHealthService';
 import { LocalBridgeServer } from './server/LocalBridgeServer';
 import { configureElectronUserData } from './platform/tenant';
@@ -118,6 +119,7 @@ function registerIpcHandlers(): void {
       db.prepare('DELETE FROM execution_batches WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM discovered_tests WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM schedules WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM runtime_healing_events WHERE project_id = ?').run(id);
       db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     });
     deleteCascade(projectId);
@@ -220,6 +222,7 @@ function registerIpcHandlers(): void {
       ).run(id);
       db.prepare('DELETE FROM failure_analyses WHERE execution_id = ?').run(id);
       db.prepare('DELETE FROM test_results WHERE execution_id = ?').run(id);
+      db.prepare('DELETE FROM runtime_healing_events WHERE execution_id = ?').run(id);
       db.prepare('DELETE FROM execution_batches WHERE id = ?').run(id);
     });
     deleteCascade(executionId);
@@ -381,6 +384,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.SCHEDULER_DELETE, (_, id: string) => {
     schedulerReportService.deleteSchedule(id);
     return true;
+  });
+
+  ipcMain.handle(IPC.RUNTIME_HEALING_LIST, (_, projectId: string, limit?: number) => {
+    return runtimeHealingService.listForProject(projectId, limit);
+  });
+
+  ipcMain.handle(IPC.RUNTIME_HEALING_SYNC_SOURCE, (_, eventId: string) => {
+    return runtimeHealingService.syncHealedLocatorToCode(eventId);
   });
 
   ipcMain.handle(IPC.SETTINGS_GET, () => {
