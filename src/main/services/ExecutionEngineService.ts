@@ -12,6 +12,7 @@ import {
   ExecutionOptions,
   TestExecutionResult,
   TestStatus,
+  ExecutionLogEntry,
 } from '../../shared/types';
 import { IPC } from '../../shared/ipcChannels';
 import { getDb } from '../database/db';
@@ -43,6 +44,13 @@ export class ExecutionEngineService {
   private activeRuns = new Map<string, ActiveRun>();
   /** Set synchronously in startExecution so rapid double-clicks can never race into two batches. */
   private isStarting = false;
+  /**
+   * Server-side replay buffer of the active run's terminal output (capped at 2,000 lines).
+   * Cleared when a new execution starts; every line is pushed here BEFORE it is broadcast
+   * so a browser joining mid-run can hydrate the full scrollback via getActiveExecutionStatus().
+   */
+  private activeLogs: ExecutionLogEntry[] = [];
+  private static readonly MAX_ACTIVE_LOGS = 2000;
 
   private tenantKey(): string {
     return tenantContext()?.userId ?? 'desktop';
@@ -167,6 +175,11 @@ export class ExecutionEngineService {
     }
   }
 
+  /** Replay buffer of the current/last run's terminal output (shallow copy; capped at 2,000 lines). */
+  getActiveLogs(): ExecutionLogEntry[] {
+    return this.activeLogs.slice();
+  }
+
   /** Active batch metadata for status RPCs (desktop single-runner; per-tenant in web mode). */
   getActiveRunMeta(): { activeExecutionId: string; description: string; startedAt: string } | null {
     const run = this.activeRuns.get(this.tenantKey());
@@ -274,12 +287,16 @@ export class ExecutionEngineService {
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     const capturedStdout: string[] = [];
     const emitLog = (stream: 'stdout' | 'stderr' | 'system', text: string) => {
-      const payload = {
+      const payload: ExecutionLogEntry = {
         executionId,
         stream,
         text,
         timestamp: new Date().toISOString(),
       };
+      this.activeLogs.push(payload);
+      if (this.activeLogs.length > ExecutionEngineService.MAX_ACTIVE_LOGS) {
+        this.activeLogs.splice(0, this.activeLogs.length - ExecutionEngineService.MAX_ACTIVE_LOGS);
+      }
       mainWindow?.webContents.send(IPC.EXEC_LOG_EVENT, payload);
       onEvent?.(IPC.EXEC_LOG_EVENT, payload);
     };
@@ -373,6 +390,8 @@ export class ExecutionEngineService {
     });
 
     this.activeRuns.set(tenantKey, { child, executionId, description, startedAt: startTime });
+    // A fresh run invalidates the previous scrollback — clear the replay buffer first.
+    this.activeLogs = [];
     // Host health sampling — aggregates persist when the batch closes.
     runHealthService.start(executionId, project.id);
     // Multi-user real-time sync: every connected browser flips to EXECUTING immediately.

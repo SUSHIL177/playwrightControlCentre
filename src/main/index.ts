@@ -178,6 +178,7 @@ function registerIpcHandlers(): void {
       activeExecutionId: executionService.getActiveExecutionId(),
       description: meta?.description ?? null,
       startedAt: meta?.startedAt ?? null,
+      logs: executionService.getActiveLogs(),
     };
   });
 

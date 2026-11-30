@@ -89,13 +89,14 @@ const services: DispatchServices = {
 
 // ── SSE fan-out, strictly per tenant ─────────────────────────────────────────
 const sseClients = new Map<string, Set<http.ServerResponse>>();
-const sseSend = (userId: string, event: string, data: any) => {
+// Single data-only frame — { channel, payload } — matches the browser EventSource bridge.
+const sseSend = (userId: string, channel: string, payload: any) => {
   const set = sseClients.get(userId);
   if (!set) return;
-  const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const frame = `data: ${JSON.stringify({ channel, payload })}\n\n`;
   for (const res of set) {
     try {
-      res.write(msg);
+      res.write(frame);
     } catch {
       set.delete(res);
     }
@@ -106,13 +107,13 @@ setInterval(() => {
   for (const set of sseClients.values()) {
     for (const res of set) {
       try {
-        res.write(': ping\n\n');
+        res.write(': heartbeat\n\n');
       } catch {
         /* cleaned up on close */
       }
     }
   }
-}, 25000).unref();
+}, 15000).unref();
 
 // ── HTTP helpers ─────────────────────────────────────────────────────────────
 function securityHeaders(res: http.ServerResponse, opts: { relaxedReportCsp?: boolean } = {}): void {
@@ -534,11 +535,12 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return;
     }
     res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
+    res.flushHeaders?.();
     res.write(': connected\n\n');
     userSet.add(res);
     sseClients.set(session.user.id, userSet);

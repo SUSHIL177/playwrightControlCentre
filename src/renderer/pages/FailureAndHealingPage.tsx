@@ -7,7 +7,7 @@ import {
 import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, NavRoute } from '@shared/types';
 
 interface FailureAndHealingPageProps {
-  mode: 'failures' | 'healing' | 'code-fix';
+  mode: 'failures' | 'healing';
   failures: FailureAnalysisRecord[];
   proposals: HealingProposal[];
   latestBatchId?: string;
