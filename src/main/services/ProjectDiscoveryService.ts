@@ -3,7 +3,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { randomBytes, randomUUID as uuidv4 } from 'crypto';
-import { BrowserType, DiscoveredTest, FolderNode, ProjectConfig, SpecFileNode } from '../../shared/types';
+import { BrowserType, DiscoveredTest, FolderNode, ProjectConfig, ProjectRescanResult, SpecFileNode } from '../../shared/types';
 import { getDb } from '../database/db';
 import { normalizeWinPath } from '../utils/pathSecurity';
 import { isWebTenant, reposRoot } from '../platform/tenant';
@@ -262,6 +262,23 @@ export class ProjectDiscoveryService {
       console.error('[ControlCenter] Framework audit on import failed:', auditErr);
     }
     return project;
+  }
+
+  /**
+   * Full re-scan of an already-imported project: re-reads package.json /
+   * playwright.config.ts / tsconfig.json / testDir / projectsConfigured /
+   * playwrightVersion / browsersInstalled / npmScripts (via the import upsert,
+   * which also stamps lastScannedAt) and re-runs complete test discovery.
+   * Returns the updated ProjectConfig plus fresh discovery counts.
+   */
+  async rescanProject(projectId: string): Promise<ProjectRescanResult> {
+    const existing = this.listProjects().find((p) => p.id === projectId);
+    if (!existing) throw new Error('Project not found. Re-import it first.');
+    // importProject performs metadata re-read + DB upsert + discoverTests + audit.
+    const updated = await this.importProject(existing.rootPath);
+    const tests = this.listTestsForProject(updated.id);
+    const specCount = new Set(tests.map((t) => t.relativePath)).size;
+    return { project: updated, testCount: tests.length, specCount };
   }
 
   /**

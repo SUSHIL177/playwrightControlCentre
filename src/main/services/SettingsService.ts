@@ -20,7 +20,6 @@ const DEFAULT_SETTINGS: AppSettings = {
     analysisEnabled: true,
     healingEnabled: true,
   },
-  runtimeHealingEnabled: true,
 };
 
 export class SettingsService {

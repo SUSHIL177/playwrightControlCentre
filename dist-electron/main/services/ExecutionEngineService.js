@@ -17,19 +17,12 @@ const pathSecurity_1 = require("../utils/pathSecurity");
 const effectiveConfig_1 = require("./effectiveConfig");
 const RunHealthService_1 = require("./RunHealthService");
 const SettingsService_1 = require("./SettingsService");
-const RuntimeHealingService_1 = require("./RuntimeHealingService");
+const FailureIntelligenceService_1 = require("./FailureIntelligenceService");
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
-const RUNTIME_HEAL_MARKER = '@@PACC_RUNTIME_HEAL@@';
-/** Human-friendly one-liner for a runtime heal marker (terminal display + failure context). */
-const describeRuntimeHeal = (evt) => {
-    const healed = evt?.outcome === 'healed_passed';
-    const type = evt?.heal_type === 'timeout' ? 'Timeout' : 'Locator';
-    const strategy = evt?.strategy === 'ai_dom_recovery' ? 'AI DOM recovery'
-        : evt?.strategy === 'adaptive_sync_wait' ? 'adaptive sync wait'
-            : 'fingerprint heuristic';
-    const conf = Number.isFinite(Number(evt?.confidence)) ? `${Math.round(Number(evt.confidence) * 100)}% confidence` : '';
-    return `[Runtime Healing] ${healed ? 'HEALED' : 'HEAL FAILED'} — ${type} step · ${strategy}${conf ? ` · ${conf}` : ''}${evt?.original_locator ? `\n  ${evt.original_locator} → ${evt.healed_locator ?? '—'}` : ''}`;
-};
+/** Ceiling for the automatic post-run failure analysis — past this the analysis keeps running in the background. */
+const AUTO_ANALYZE_TIMEOUT_MS = 60_000;
+let failureIntelligence = null;
+const getFailureIntelligence = () => (failureIntelligence ??= new FailureIntelligenceService_1.FailureIntelligenceService(new SettingsService_1.SettingsService()));
 /**
  * Runs are tracked per tenant (web mode: one entry per end user; desktop: a single
  * 'desktop' entry) so team members never block — or stop — each other's batches.
@@ -193,90 +186,6 @@ class ExecutionEngineService {
         const args = useDirectNode ? [localPlaywrightCli, 'test'] : ['playwright', 'test'];
         const childEnv = { ...process.env };
         const capturedStdout = [];
-        let stdoutLineBuffer = '';
-        /** Persist + broadcast one runtime-heal marker parsed from the child's stdout. */
-        const handleHealMarker = (raw) => {
-            const stored = RuntimeHealingService_1.runtimeHealingService.record(executionId, project.id, raw);
-            const payload = stored ??
-                {
-                    id: `transient-${Date.now()}`,
-                    executionId,
-                    projectId: project.id,
-                    specFile: raw?.spec_file ?? null,
-                    lineNumber: raw?.line_number ?? null,
-                    testTitle: raw?.test_title ?? null,
-                    healType: raw?.heal_type === 'timeout' ? 'timeout' : 'locator',
-                    originalLocator: raw?.original_locator ?? null,
-                    healedLocator: raw?.healed_locator ?? null,
-                    strategy: raw?.strategy ?? 'fingerprint_heuristic',
-                    confidence: Number(raw?.confidence ?? 0) || 0,
-                    outcome: raw?.outcome === 'heal_failed' ? 'heal_failed' : 'healed_passed',
-                    detail: raw?.detail ?? null,
-                    sourceSynced: false,
-                    timestamp: raw?.timestamp ?? new Date().toISOString(),
-                };
-            mainWindow?.webContents.send(ipcChannels_1.IPC.RUNTIME_HEAL_EVENT, payload);
-            onEvent?.(ipcChannels_1.IPC.RUNTIME_HEAL_EVENT, payload);
-        };
-        /** Longest suffix of `s` that is a prefix of the heal marker (for split chunks). */
-        const trailingMarkerPrefix = (s) => {
-            const max = Math.min(s.length, RUNTIME_HEAL_MARKER.length - 1);
-            for (let len = max; len > 0; len--) {
-                if (s.endsWith(RUNTIME_HEAL_MARKER.slice(0, len)))
-                    return len;
-            }
-            return 0;
-        };
-        /**
-         * Peel @@PACC_RUNTIME_HEAL@@ markers (persist + broadcast + replace with a readable
-         * line). Marker-free output streams through immediately — line buffering only engages
-         * once a marker (or a potential split-marker suffix) is actually present.
-         */
-        const extractHealLines = (chunk) => {
-            stdoutLineBuffer += chunk;
-            if (!stdoutLineBuffer.includes(RUNTIME_HEAL_MARKER)) {
-                const hold = trailingMarkerPrefix(stdoutLineBuffer);
-                if (hold === 0) {
-                    if (!stdoutLineBuffer)
-                        return '';
-                    const out = stdoutLineBuffer;
-                    stdoutLineBuffer = '';
-                    return out;
-                }
-                const flushable = stdoutLineBuffer.slice(0, stdoutLineBuffer.length - hold);
-                stdoutLineBuffer = stdoutLineBuffer.slice(stdoutLineBuffer.length - hold);
-                return flushable;
-            }
-            const segments = stdoutLineBuffer.split(/\r?\n/);
-            stdoutLineBuffer = segments.pop() ?? '';
-            const kept = [];
-            for (const line of segments) {
-                const idx = line.indexOf(RUNTIME_HEAL_MARKER);
-                if (idx === -1) {
-                    kept.push(line);
-                    continue;
-                }
-                const before = line.slice(0, idx);
-                const jsonPart = line.slice(idx + RUNTIME_HEAL_MARKER.length).trim();
-                let parsed = null;
-                try {
-                    parsed = JSON.parse(jsonPart);
-                }
-                catch {
-                    /* malformed marker — keep the raw line rather than lose output */
-                }
-                if (parsed) {
-                    handleHealMarker(parsed);
-                    if (before.trim())
-                        kept.push(before.trimEnd());
-                    kept.push(describeRuntimeHeal(parsed));
-                }
-                else if (before.trim() || jsonPart) {
-                    kept.push(line);
-                }
-            }
-            return kept.length ? kept.join('\n') + '\n' : '';
-        };
         const emitLog = (stream, text) => {
             const payload = {
                 executionId,
@@ -357,37 +266,11 @@ class ExecutionEngineService {
             childEnv.PLAYWRIGHT_HTML_OPEN = 'never';
             childEnv.PLAYWRIGHT_JSON_OUTPUT_NAME = jsonReportFile;
             childEnv.TEST_ENV = options.environment || process.env.TEST_ENV || 'staging';
-            // ── Real-Time Runtime Self-Healing (locators & timeouts) ────────────────
-            // Inject the self-contained CJS preload into every Node process Playwright
-            // spawns (CLI + workers). It hooks Locator/Page prototypes non-destructively
-            // and emits @@PACC_RUNTIME_HEAL@@ markers, which we intercept below.
-            let runtimeHealingNote = '[Runtime Healing] Disabled in Settings — running stock Playwright.\n';
-            try {
-                const runtimeHealingEnabled = new SettingsService_1.SettingsService().getSettings().runtimeHealingEnabled !== false;
-                const healerPath = path_1.default.join(__dirname, '..', 'runtime', 'pwRuntimeHealer.cjs');
-                if (runtimeHealingEnabled && fs_1.default.existsSync(healerPath) && !/\s/.test(healerPath)) {
-                    childEnv.NODE_OPTIONS = [childEnv.NODE_OPTIONS, `--require ${healerPath}`].filter(Boolean).join(' ');
-                    childEnv.PACC_RUNTIME_HEALING = '1';
-                    childEnv.PACC_PROJECT_ROOT = project.root_path;
-                    childEnv.PACC_EXECUTION_ID = executionId;
-                    for (const k of ['PACC_HEAL_LLM_URL', 'PACC_HEAL_API_KEY', 'PACC_HEAL_MODEL']) {
-                        if (process.env[k])
-                            childEnv[k] = process.env[k];
-                    }
-                    runtimeHealingNote = '[Runtime Healing] Armed — flaky locators & auto-recoverable timeouts self-heal mid-run (expect() assertions stay hard failures).\n';
-                }
-                else if (runtimeHealingEnabled && /\s/.test(healerPath)) {
-                    runtimeHealingNote = '[Runtime Healing] Enabled but skipped — the install path contains whitespace, which NODE_OPTIONS --require cannot escape. Move the app to a path without spaces to arm it.\n';
-                }
-            }
-            catch (healCfgErr) {
-                runtimeHealingNote = `[Runtime Healing] Could not arm (${healCfgErr?.message || healCfgErr}) — continuing with stock Playwright.\n`;
-            }
             const overrideLine = effectiveConfig
                 ? `[Control Center] Browsers pinned to: ${browsers.join(', ')} (overriding playwright.config.ts projects)\n`
                 : `[Control Center] Browsers: ${browsers.join(', ')} (project config used as-is)\n`;
             const workersLine = `[Workers] ${workersEffective} (${workersSource === 'requested' ? 'run setting' : 'Playwright default ≈ 50% of cores'})\n`;
-            emitLog('system', `[Control Center] Starting Execution ${executionId}\n[Report Output] ${htmlReportDir}\n[Working Directory] ${project.root_path}\n${overrideLine}${workersLine}${runtimeHealingNote}`);
+            emitLog('system', `[Control Center] Starting Execution ${executionId}\n[Report Output] ${htmlReportDir}\n[Working Directory] ${project.root_path}\n${overrideLine}${workersLine}`);
         }
         catch (err) {
             effectiveConfig?.cleanup();
@@ -422,27 +305,17 @@ class ExecutionEngineService {
             onEvent?.(ipcChannels_1.IPC.EXEC_COMPLETED_EVENT, failedBatch);
         });
         child.stdout?.on('data', (chunk) => {
-            const display = extractHealLines(chunk.toString('utf-8'));
-            if (!display)
-                return;
+            const display = chunk.toString('utf-8');
             capturedStdout.push(display);
             emitLog('stdout', display);
         });
         child.stderr?.on('data', (chunk) => {
             emitLog('stderr', chunk.toString('utf-8'));
         });
-        child.on('close', (code) => {
+        child.on('close', async (code) => {
             effectiveConfig?.cleanup();
             if (spawnErrorHandled)
                 return;
-            // Flush a trailing partial line (e.g. a marker without a final newline).
-            if (stdoutLineBuffer) {
-                const rest = extractHealLines('\n');
-                if (rest) {
-                    capturedStdout.push(rest);
-                    emitLog('stdout', rest);
-                }
-            }
             const current = this.activeRuns.get(tenantKey);
             if (current?.child === child)
                 this.activeRuns.delete(tenantKey);
@@ -454,6 +327,35 @@ class ExecutionEngineService {
                 tag: options.tag,
             });
             emitLog('system', `\n[Control Center] Execution ${executionId} completed: ${completedBatch.passed} passed, ${completedBatch.failed} failed, ${completedBatch.skipped} skipped (${(completedBatch.durationMs / 60000).toFixed(1)} min).\n`);
+            // ── Automatic post-run failure analysis ──────────────────────────────
+            // Classify failed/timed-out tests BEFORE broadcasting completion so the
+            // Dashboard's AI Root Cause is already fresh when the UI reloads. Safe:
+            // analysis is idempotent (already-classified results are skipped) and a
+            // hung LLM can never block the completion event (60s ceiling, then the
+            // analysis continues in the background).
+            if (completedBatch.failed > 0 || completedBatch.timedOut > 0) {
+                try {
+                    emitLog('system', `[Failure Intelligence] Auto-analyzing ${completedBatch.failed + completedBatch.timedOut} failing test(s) — deterministic engine, LLM enrichment when configured…\n`);
+                    const analysisPromise = getFailureIntelligence().analyzeExecutionFailures(executionId, (evt) => {
+                        if (evt?.message)
+                            emitLog('system', `[Failure Intelligence] ${evt.message}\n`);
+                    });
+                    const outcome = await Promise.race([
+                        analysisPromise.then((rows) => ({ kind: 'done', rows })),
+                        new Promise((resolve) => setTimeout(() => resolve({ kind: 'timeout' }), AUTO_ANALYZE_TIMEOUT_MS)),
+                    ]);
+                    if (outcome.kind === 'done') {
+                        emitLog('system', `[Failure Intelligence] Auto-analysis complete — ${outcome.rows.length} failure(s) classified. AI Root Cause is up to date.\n`);
+                    }
+                    else {
+                        emitLog('system', '[Failure Intelligence] Auto-analysis exceeded its 60s time budget — continuing in the background; completion is not blocked.\n');
+                        analysisPromise.catch((err) => console.error('[Failure Intelligence] background auto-analysis failed:', err));
+                    }
+                }
+                catch (err) {
+                    emitLog('system', `[Failure Intelligence] Auto-analysis skipped: ${err?.message || String(err)}\n`);
+                }
+            }
             mainWindow?.webContents.send(ipcChannels_1.IPC.EXEC_COMPLETED_EVENT, completedBatch);
             onEvent?.(ipcChannels_1.IPC.EXEC_COMPLETED_EVENT, completedBatch);
         });

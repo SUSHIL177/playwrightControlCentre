@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Trash2, Copy, Search, ChevronUp, ChevronDown, Square, Zap } from 'lucide-react';
+import { Trash2, Copy, Search, ChevronUp, ChevronDown, Square } from 'lucide-react';
 import { TerminalLogChunk } from '@shared/types';
 import { RunHealthStrip } from './RunHealthStrip';
 
@@ -9,8 +9,6 @@ interface LiveTerminalPanelProps {
   onClear: () => void;
   onStopExecution: () => void;
   fullPage?: boolean;
-  /** Live/after-run count of steps repaired by the runtime self-healing engine. */
-  runtimeHealedCount?: number;
 }
 
 const ANSI_REGEX = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
@@ -25,7 +23,6 @@ export const LiveTerminalPanel: React.FC<LiveTerminalPanelProps> = ({
   onClear,
   onStopExecution,
   fullPage = false,
-  runtimeHealedCount = 0,
 }) => {
   const [expanded, setExpanded] = useState(fullPage);
   const [search, setSearch] = useState('');
@@ -87,14 +84,6 @@ export const LiveTerminalPanel: React.FC<LiveTerminalPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {runtimeHealedCount > 0 && (
-            <span
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px] font-bold whitespace-nowrap"
-              title="Steps the runtime self-healing engine repaired mid-run during this session"
-            >
-              <Zap className="w-3 h-3" /> {runtimeHealedCount} Runtime Healed
-            </span>
-          )}
           <RunHealthStrip active={isRunning} />
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1.5" />

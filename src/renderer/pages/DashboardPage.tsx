@@ -32,7 +32,6 @@ import {
   FileBarChart2,
   ChevronRight,
   Timer,
-  Zap,
 } from 'lucide-react';
 import { DiscoveredTest, ExecutionBatch, FailureAnalysisRecord, ProjectConfig, BrowserType, TestStatus } from '@shared/types';
 import { batchAxisLabel, batchFullLabel, batchShortLabel } from '../utils/batchFormat';
@@ -46,8 +45,6 @@ interface DashboardPageProps {
   failures: FailureAnalysisRecord[];
   onQuickRun: (workers: number, browsers: BrowserType[]) => void;
   onRefresh: () => Promise<void>;
-  /** Optional live/after-run count of runtime-healed steps in the current session. Hidden when 0. */
-  runtimeHealCount?: number;
 }
 
 /* ── Motion helpers ────────────────────────────────────────────────────────── */
@@ -265,7 +262,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   failures,
   onQuickRun,
   onRefresh,
-  runtimeHealCount = 0,
 }) => {
   const [reportError, setReportError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -420,10 +416,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       .slice(0, 6);
   }, [tests]);
 
-  const scopedFailures = useMemo(
-    () => failures.filter((f) => (browser === 'all' || f.browser === browser) && (environment === 'all' || f.environment === environment)),
-    [failures, browser, environment]
-  );
+  // AI Root Cause scopes to the active batch window (Latest Run / Last 5 / Last 15 / All).
+  // Clean fallback: Latest Run with no analyzed failures yet shows the latest batch's own
+  // analyzed failures rather than a blank chart.
+  const scopedFailures = useMemo(() => {
+    const ids = new Set(filteredBatches.map((b) => b.id));
+    const base = failures.filter(
+      (f) => (browser === 'all' || f.browser === browser) && (environment === 'all' || f.environment === environment)
+    );
+    const inScope = base.filter((f) => ids.has(f.executionId));
+    if (inScope.length > 0) return inScope;
+    if (latest) {
+      const latestAnalyzed = base.filter((f) => f.executionId === latest.id);
+      if (latestAnalyzed.length > 0) return latestAnalyzed;
+    }
+    return inScope;
+  }, [failures, browser, environment, filteredBatches, latest]);
   const aiRootCause = useMemo(() => {
     const map = new Map<string, FailureAnalysisRecord[]>();
     for (const f of scopedFailures) {
@@ -524,14 +532,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <span className="hidden lg:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE
             </span>
-            {runtimeHealCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 text-[9px] font-bold tracking-wide text-amber-300 border border-amber-500/40 bg-amber-500/10 rounded-full px-2 py-0.5 whitespace-nowrap"
-                title="Steps automatically repaired by the runtime self-healing engine during this session's runs"
-              >
-                <Zap className="w-3 h-3" /> {runtimeHealCount} Runtime Healed
-              </span>
-            )}
           </div>
           <p className="text-[11px] text-slate-400 mt-0.5 truncate">
             Executive dashboard — telemetry from <span className="text-sky-400 font-mono">{project.name}</span>
@@ -951,7 +951,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <div className="flex flex-col items-center justify-center text-center gap-1.5 pt-6 px-4">
                     <AlertTriangle className="w-6 h-6 text-slate-600" />
                     <p className="text-[11px] text-slate-400">No analyzed failures in this scope.</p>
-                    <p className="text-[9px] text-slate-500 leading-relaxed">Analyze a batch in <strong className="text-slate-300">Failure Intelligence</strong> — its category distribution will appear here.</p>
+                    <p className="text-[9px] text-slate-500 leading-relaxed">Failure analysis runs automatically after each run — the category distribution will appear here.</p>
                   </div>
                 ) : (
                   <div className="space-y-1">

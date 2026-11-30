@@ -1,20 +1,18 @@
 {
   "name": "playwright-automation-control-center",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Playwright Automation Control Center - AI-Powered Test Execution, Analytics, Failure Intelligence & Self-Healing Platform (Desktop + hosted multi-user web)",
   "main": "dist-electron/main/index.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && tsc -p tsconfig.electron.json && electron .\"",
-    "build": "tsc && tsc -p tsconfig.electron.json && vite build && node scripts/copy-runtime-healer.js",
+    "build": "tsc && tsc -p tsconfig.electron.json && vite build",
     "package:win": "npm run build && electron-builder --win --x64",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "verify:healing": "npm run build && node scripts/verify/healing-e2e.js",
     "verify:ui": "node scripts/verify/ui-smoke.js",
     "verify:audit": "npm run build && node scripts/verify/framework-audit.js",
     "start:web": "node dist-electron/server/webServer.js",
-    "build:web": "tsc && tsc -p tsconfig.electron.json && vite build && node scripts/copy-runtime-healer.js",
-    "verify:runtime-heal": "node scripts/verify/runtime-healer-smoke.js",
-    "verify:runtime-heal-sync": "npm run build && node scripts/verify/runtime-heal-sync-smoke.js"
+    "build:web": "tsc && tsc -p tsconfig.electron.json && vite build"
   },
   "dependencies": {
     "chokidar": "^3.6.0",

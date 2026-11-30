@@ -324,26 +324,10 @@ function runMigrations(db: PersistentSqliteDB): void {
       ended_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS runtime_healing_events (
-      id TEXT PRIMARY KEY,
-      execution_id TEXT NOT NULL,
-      project_id TEXT,
-      spec_file TEXT,
-      line_number INTEGER,
-      test_title TEXT,
-      heal_type TEXT NOT NULL,
-      original_locator TEXT,
-      healed_locator TEXT,
-      strategy TEXT,
-      confidence REAL NOT NULL DEFAULT 0,
-      outcome TEXT NOT NULL DEFAULT 'healed_passed',
-      detail TEXT,
-      source_synced INTEGER NOT NULL DEFAULT 0,
-      timestamp TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_runtime_healing_project_ts ON runtime_healing_events (project_id, timestamp DESC);
-    CREATE INDEX IF NOT EXISTS idx_runtime_healing_execution ON runtime_healing_events (execution_id);
   `);
+
+  // Runtime self-healing was removed — drop its telemetry table on installs that created it.
+  db.exec('DROP TABLE IF EXISTS runtime_healing_events');
 
   // Column migrations for installs created before the columns existed
   // (SQLite has no ADD COLUMN IF NOT EXISTS).
