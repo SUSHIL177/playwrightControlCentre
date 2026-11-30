@@ -343,11 +343,13 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Dashboard mounts by default', /Execution Trend|Dashboard/i.test(bodyText()));
   check('Dashboard formats RUN-0007 batch as Run #7', bodyText().includes('Run #7'));
   check('AI root-cause toggle renders', /AI Root-Cause/i.test(bodyText()));
-  check('KPI telemetry cards render LATEST & ALL TIME figures', bodyText().includes('LATEST') && bodyText().includes('ALL TIME'));
+  check('KPI tiles render LATEST & IN SCOPE figures', bodyText().includes('LATEST') && bodyText().includes('IN SCOPE'));
   check('KPI pass-rate ring renders with live percentage', /Pass Rate/i.test(bodyText()));
-  check('Time Range filter bar renders', bodyText().includes('Last 5 Runs') && bodyText().includes('Last 15 Runs') && bodyText().includes('All Time'));
+  check('Execution Scope toolbar renders (Latest Run default)', bodyText().includes('Latest Run (1)') && bodyText().includes('Last 5 Runs') && bodyText().includes('Last 15 Runs') && bodyText().includes('All Runs'));
   check('Browser filter renders Chromium/Firefox/WebKit', ['Chromium', 'Firefox', 'WebKit'].every((t) => bodyText().includes(t)));
-  check('Trend toggle renders stability & duration modes', bodyText().includes('Pass % Stability') && /Batch Duration \(s\)/.test(bodyText()));
+  check('Trend chart renders 95% SLA benchmark', /Pass Rate vs SLA/i.test(bodyText()) && bodyText().includes('SLA 95%'));
+  check('Segmented composition bar renders stat pills', /Latest Batch Composition/i.test(bodyText()) && /Passed/i.test(bodyText()));
+  check('Batch Execution History renders stacked columns', /Batch Execution History/i.test(bodyText()));
   check('Folder Health panel renders bevel rows', /Folder Health/i.test(bodyText()));
 
   // A stale chunk from a previous run must be visible first, then cleared when a new run starts

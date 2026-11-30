@@ -7,8 +7,10 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  AreaChart,
+  ComposedChart,
   Area,
+  ReferenceLine,
+  LabelList,
 } from 'recharts';
 import {
   Play,
@@ -29,6 +31,7 @@ import {
   RotateCcw,
   FileBarChart2,
   ChevronRight,
+  Timer,
 } from 'lucide-react';
 import { DiscoveredTest, ExecutionBatch, FailureAnalysisRecord, ProjectConfig, BrowserType, TestStatus } from '@shared/types';
 import { batchAxisLabel, batchFullLabel, batchShortLabel } from '../utils/batchFormat';
@@ -80,83 +83,46 @@ const useCountUp = (target: number, durationMs = 750): number => {
 const fmtInt = (v: number) => Math.round(v).toLocaleString();
 const fmtFixed = (v: number, digits = 1) => v.toFixed(digits);
 
-/* ── SVG geometry helpers (donut) ─────────────────────────────────────────── */
+/* ── Shared SVG defs ───────────────────────────────────────────────────────── */
 
-const DONUT_CX = 110;
-const DONUT_CY = 108;
-const R_OUT = 74;
-const R_IN = 45;
+const ChartDefs: React.FC = () => (
+  <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute' }}>
+    <defs>
+      {/* Rounded column gradients — batch history */}
+      <linearGradient id="histGradPassed" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#34d399" />
+        <stop offset="100%" stopColor="#059669" />
+      </linearGradient>
+      <linearGradient id="histGradFailed" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#fb7185" />
+        <stop offset="100%" stopColor="#e11d48" />
+      </linearGradient>
+      <linearGradient id="histGradFlaky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#fcd34d" />
+        <stop offset="100%" stopColor="#d97706" />
+      </linearGradient>
 
-const polarPoint = (r: number, angleDeg: number) => {
-  const a = ((angleDeg - 90) * Math.PI) / 180;
-  return { x: DONUT_CX + r * Math.cos(a), y: DONUT_CY + r * Math.sin(a) };
-};
+      {/* Trend area: emerald fade + neon glow */}
+      <linearGradient id="trendAreaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#34d399" stopOpacity={0.44} />
+        <stop offset="55%" stopColor="#34d399" stopOpacity={0.12} />
+        <stop offset="100%" stopColor="#34d399" stopOpacity={0.02} />
+      </linearGradient>
+      <linearGradient id="durBarGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#64748b" stopOpacity={0.75} />
+        <stop offset="100%" stopColor="#1e293b" stopOpacity={0.55} />
+      </linearGradient>
+      <filter id="trendGlowEmerald" x="-15%" y="-60%" width="130%" height="220%">
+        <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor="#34d399" floodOpacity="0.5" />
+      </filter>
 
-const annularSector = (rOuter: number, rInner: number, startAngle: number, endAngle: number) => {
-  const large = endAngle - startAngle > 180 ? 1 : 0;
-  const p0 = polarPoint(rOuter, endAngle);
-  const p1 = polarPoint(rOuter, startAngle);
-  const p2 = polarPoint(rInner, startAngle);
-  const p3 = polarPoint(rInner, endAngle);
-  return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} A ${rOuter} ${rOuter} 0 ${large} 0 ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} L ${p2.x.toFixed(2)} ${p2.y.toFixed(2)} A ${rInner} ${rInner} 0 ${large} 1 ${p3.x.toFixed(2)} ${p3.y.toFixed(2)} Z`;
-};
-
-const topArc = (r: number, fromAngle: number, toAngle: number) => {
-  const p0 = polarPoint(r, fromAngle);
-  const p1 = polarPoint(r, toAngle);
-  return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} A ${r} ${r} 0 0 1 ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
-};
-
-/* ── 3D isometric stacked pillars (Recharts custom Bar shape) ────────────── */
-
-const ISO_DX = 9;
-const ISO_DY = -7;
-
-const ISO_PALETTE = {
-  passed: { grad: 'isoGradPassed', side: '#053d2b', top: '#6ee7b7', stroke: '#a7f3d0' },
-  failed: { grad: 'isoGradFailed', side: '#5b0e26', top: '#fda4af', stroke: '#fecdd3' },
-  flaky: { grad: 'isoGradFlaky', side: '#5f3a05', top: '#fde68a', stroke: '#fef3c7' },
-} as const;
-
-type IsoTone = keyof typeof ISO_PALETTE;
-
-const makeIsoPillar = (tone: IsoTone): React.FC<any> =>
-  function IsoPillar(props: any) {
-    const { x = 0, y = 0, width = 0, height = 0, payload } = props;
-    if (!Number.isFinite(height) || height <= 0 || width <= 0) return <g />;
-    const P = ISO_PALETTE[tone];
-    // Only the top-most non-zero segment of the stack gets a cap face.
-    const topKey: IsoTone = (payload?.flaky ?? 0) > 0 ? 'flaky' : (payload?.failed ?? 0) > 0 ? 'failed' : 'passed';
-    const showCap = topKey === tone;
-    const x2 = x + width;
-    return (
-      <g className="iso-pillar">
-        {/* shaded right side face */}
-        <polygon
-          points={`${x2},${y} ${x2 + ISO_DX},${y + ISO_DY} ${x2 + ISO_DX},${y + height + ISO_DY} ${x2},${y + height}`}
-          fill={P.side}
-        />
-        {/* neon gradient front face */}
-        <rect x={x} y={y} width={width} height={height} fill={`url(#${P.grad})`} />
-        {/* vertical light stripe for depth */}
-        <rect x={x + width * 0.18} y={y + 3} width={Math.max(2, width * 0.16)} height={Math.max(0, height - 6)} fill="#ffffff" opacity={0.16} rx={2} />
-        {/* isometric top cap */}
-        {showCap && (
-          <polygon
-            points={`${x},${y} ${x2},${y} ${x2 + ISO_DX},${y + ISO_DY} ${x + ISO_DX},${y + ISO_DY}`}
-            fill={P.top}
-            stroke={P.stroke}
-            strokeWidth={1.1}
-            strokeLinejoin="round"
-          />
-        )}
-      </g>
-    );
-  };
-
-const PassedPillar = makeIsoPillar('passed');
-const FailedPillar = makeIsoPillar('failed');
-const FlakyPillar = makeIsoPillar('flaky');
+      {/* Pass-rate ring gradient */}
+      <linearGradient id="passRingGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#6ee7b7" /><stop offset="100%" stopColor="#10b981" />
+      </linearGradient>
+    </defs>
+  </svg>
+);
 
 const ChartTooltip: React.FC<any> = ({ active, payload, label }) => {
   if (!active || !payload?.length) return null;
@@ -183,85 +149,15 @@ const PulseDot: React.FC<any> = ({ cx, cy, stroke }) => {
   return (
     <g pointerEvents="none">
       <circle cx={cx} cy={cy} r={7} fill={stroke} opacity={0.35}>
-        <animate attributeName="r" values="6;13;6" dur="1.7s" repeatCount="indefinite" />
+        <animate attributeName="r" values="6;12;6" dur="1.7s" repeatCount="indefinite" />
         <animate attributeName="opacity" values="0.4;0.08;0.4" dur="1.7s" repeatCount="indefinite" />
       </circle>
-      <circle cx={cx} cy={cy} r={4.2} fill={stroke} stroke="#0b1120" strokeWidth={2} />
+      <circle cx={cx} cy={cy} r={4} fill={stroke} stroke="#0b1120" strokeWidth={2} />
     </g>
   );
 };
 
-/** Hidden defs shared by the SVG charts (gradients, glows, speculars). */
-const ChartDefs: React.FC = () => (
-  <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute' }}>
-    <defs>
-      {/* Isometric pillar gradients */}
-      <linearGradient id="isoGradPassed" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#34d399" />
-        <stop offset="52%" stopColor="#10b981" />
-        <stop offset="100%" stopColor="#065f46" />
-      </linearGradient>
-      <linearGradient id="isoGradFailed" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fb7185" />
-        <stop offset="52%" stopColor="#f43f5e" />
-        <stop offset="100%" stopColor="#9f1239" />
-      </linearGradient>
-      <linearGradient id="isoGradFlaky" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fde68a" />
-        <stop offset="52%" stopColor="#f59e0b" />
-        <stop offset="100%" stopColor="#92400e" />
-      </linearGradient>
-
-      {/* Donut slice gradients (specular top → saturated core → deep base) */}
-      <linearGradient id="donutGradPassed" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#6ee7b7" /><stop offset="48%" stopColor="#10b981" /><stop offset="100%" stopColor="#065f46" />
-      </linearGradient>
-      <linearGradient id="donutGradFailed" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fda4af" /><stop offset="48%" stopColor="#f43f5e" /><stop offset="100%" stopColor="#881337" />
-      </linearGradient>
-      <linearGradient id="donutGradSkipped" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#cbd5e1" /><stop offset="48%" stopColor="#64748b" /><stop offset="100%" stopColor="#1e293b" />
-      </linearGradient>
-      <linearGradient id="donutGradFlaky" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#fde68a" /><stop offset="48%" stopColor="#f59e0b" /><stop offset="100%" stopColor="#78350f" />
-      </linearGradient>
-
-      {/* Pass-rate ring gradient */}
-      <linearGradient id="passRingGrad" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0%" stopColor="#6ee7b7" /><stop offset="100%" stopColor="#10b981" />
-      </linearGradient>
-
-      {/* Trend area fills (multi-stop vertical fade) */}
-      <linearGradient id="trendGradSky" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.48} />
-        <stop offset="55%" stopColor="#38bdf8" stopOpacity={0.13} />
-        <stop offset="100%" stopColor="#38bdf8" stopOpacity={0.02} />
-      </linearGradient>
-      <linearGradient id="trendGradIndigo" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#a5b4fc" stopOpacity={0.48} />
-        <stop offset="55%" stopColor="#818cf8" stopOpacity={0.13} />
-        <stop offset="100%" stopColor="#818cf8" stopOpacity={0.02} />
-      </linearGradient>
-
-      {/* Donut centre HUD glow */}
-      <radialGradient id="hudGlow" cx="0.5" cy="0.42" r="0.75">
-        <stop offset="0%" stopColor="#164e63" stopOpacity={0.9} />
-        <stop offset="72%" stopColor="#0b1120" stopOpacity={0.95} />
-        <stop offset="100%" stopColor="#020617" stopOpacity={1} />
-      </radialGradient>
-
-      {/* Trend stroke neon glows */}
-      <filter id="trendGlowSky" x="-15%" y="-60%" width="130%" height="220%">
-        <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor="#38bdf8" floodOpacity="0.55" />
-      </filter>
-      <filter id="trendGlowIndigo" x="-15%" y="-60%" width="130%" height="220%">
-        <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor="#a5b4fc" floodOpacity="0.55" />
-      </filter>
-    </defs>
-  </svg>
-);
-
-/* ── Drill-down drawer model ──────────────────────────────────────────────── */
+/* ── Drill-down drawer ─────────────────────────────────────────────────────── */
 
 type DrawerTone = 'sky' | 'emerald' | 'rose' | 'amber' | 'slate';
 
@@ -312,6 +208,15 @@ const fmtDateTime = (iso: string) => {
     : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+type TimeScope = 'latest' | 'last5' | 'last15' | 'all';
+
+const TIME_SCOPES: Array<{ key: TimeScope; label: string }> = [
+  { key: 'latest', label: 'Latest Run (1)' },
+  { key: 'last5', label: 'Last 5 Runs' },
+  { key: 'last15', label: 'Last 15 Runs' },
+  { key: 'all', label: 'All Runs' },
+];
+
 /* ════════════════════════════════════════════════════════════════════════════ */
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -328,13 +233,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null);
   const [workersModalOpen, setWorkersModalOpen] = useState(false);
 
-  // ── Filters ───────────────────────────────────────────────────────────────
-  const [timeRange, setTimeRange] = useState<'last5' | 'last15' | 'all'>('last5');
+  // ── Filters — Latest Run (1) is the default lens ─────────────────────────
+  const [timeRange, setTimeRange] = useState<TimeScope>('latest');
   const [browser, setBrowser] = useState<'all' | BrowserType>('all');
   const [environment, setEnvironment] = useState<'all' | string>('all');
-  const [trendMode, setTrendMode] = useState<'stability' | 'duration'>('stability');
   const [deepDive, setDeepDive] = useState<'folders' | 'ai'>('folders');
-  const [explodedSlice, setExplodedSlice] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerModel | null>(null);
 
   useEffect(() => {
@@ -369,12 +272,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     () => Array.from(new Set(batches.map((b) => b.environment).filter(Boolean))).sort(),
     [batches]
   );
-  const filtersActive = timeRange !== 'last5' || browser !== 'all' || environment !== 'all';
+  const filtersActive = timeRange !== 'latest' || browser !== 'all' || environment !== 'all';
   const filteredBatches = useMemo(() => {
     let out = sortedBatches.filter(
       (b) => (browser === 'all' || b.browsers?.includes(browser)) && (environment === 'all' || b.environment === environment)
     );
-    if (timeRange === 'last5') out = out.slice(0, 5);
+    if (timeRange === 'latest') out = out.slice(0, 1);
+    else if (timeRange === 'last5') out = out.slice(0, 5);
     else if (timeRange === 'last15') out = out.slice(0, 15);
     return out;
   }, [sortedBatches, browser, environment, timeRange]);
@@ -414,39 +318,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const animExecuted = useCountUp(totalExecuted);
 
   // ── Chart datasets ────────────────────────────────────────────────────────
-  const donutSlices = useMemo(() => {
-    if (!latest) return [];
+  const composition = useMemo(() => {
+    if (!latest) return { segments: [], total: 0 };
     const raw = [
-      { name: 'Passed' as const, value: latest.passed, grad: 'donutGradPassed', dark: '#053d2b' },
-      { name: 'Failed' as const, value: latest.failed, grad: 'donutGradFailed', dark: '#4c0519' },
-      { name: 'Skipped' as const, value: latest.skipped, grad: 'donutGradSkipped', dark: '#0f172a' },
-      { name: 'Flaky' as const, value: latest.flaky, grad: 'donutGradFlaky', dark: '#451a03' },
-    ].filter((s) => s.value > 0);
+      { name: 'Passed' as const, value: latest.passed, hex: '#10b981', light: '#34d399', onDark: '#052e1f' },
+      { name: 'Failed' as const, value: latest.failed, hex: '#f43f5e', light: '#fb7185', onDark: '#3f0713' },
+      { name: 'Flaky' as const, value: latest.flaky, hex: '#f59e0b', light: '#fcd34d', onDark: '#3a2503' },
+      { name: 'Skipped' as const, value: latest.skipped, hex: '#64748b', light: '#94a3b8', onDark: '#f1f5f9' },
+    ];
     const total = raw.reduce((s, x) => s + x.value, 0);
-    let angle = 0;
-    const pad = raw.length > 1 ? 2.4 : 0;
-    return raw.map((s) => {
-      const sweep = (s.value / total) * 360;
-      const start = angle + pad / 2;
-      // A full-circle single slice must clamp below 360° or the arc collapses to a point.
-      const rawEnd = angle + sweep - pad / 2;
-      const end = sweep >= 360 ? start + 359.9 : Math.max(rawEnd, start + 0.1);
-      const mid = angle + sweep / 2;
-      angle += sweep;
-      const midRad = ((mid - 90) * Math.PI) / 180;
-      return {
-        ...s,
-        start,
-        end,
-        explodeX: Math.cos(midRad) * 10,
-        explodeY: Math.sin(midRad) * 10,
-        pct: Math.round((s.value / total) * 100),
-      };
-    });
+    const segments = raw
+      .filter((s) => s.value > 0)
+      .map((s) => ({ ...s, pct: total > 0 ? (s.value / total) * 100 : 0 }));
+    return { segments, total };
   }, [latest]);
-  const donutTotal = donutSlices.reduce((s, x) => s + x.value, 0);
 
-  const pillarData = useMemo(
+  const columnData = useMemo(
     () =>
       chronological.map((b) => ({
         label: batchAxisLabel(b),
@@ -454,6 +341,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         passed: b.passed,
         failed: b.failed,
         flaky: b.flaky,
+        total: b.totalTests,
       })),
     [chronological]
   );
@@ -560,6 +448,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
   };
 
+  const passBadgeTone = latestPassRate >= 90
+    ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10'
+    : latestPassRate >= 70
+      ? 'text-amber-300 border-amber-500/40 bg-amber-500/10'
+      : 'text-rose-300 border-rose-500/40 bg-rose-500/10';
+
   /* ══════════════════════════ render ══════════════════════════════════════ */
 
   if (!project) {
@@ -573,33 +467,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const hasAnyBatches = batches.length > 0;
 
   return (
-    <div className="relative p-6 space-y-6 overflow-x-hidden">
+    <div className="relative p-4 space-y-4 overflow-x-hidden">
       <ChartDefs />
       {/* ambient backdrop glows */}
-      <div aria-hidden="true" className="pointer-events-none absolute -top-40 left-1/4 w-[540px] h-[380px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(56,189,248,0.09) 0%, transparent 70%)' }} />
-      <div aria-hidden="true" className="pointer-events-none absolute top-64 -right-40 w-[480px] h-[420px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(52,211,153,0.07) 0%, transparent 70%)' }} />
+      <div aria-hidden="true" className="pointer-events-none absolute -top-32 left-1/4 w-[520px] h-[320px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(56,189,248,0.08) 0%, transparent 70%)' }} />
+      <div aria-hidden="true" className="pointer-events-none absolute top-48 -right-40 w-[440px] h-[380px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(52,211,153,0.06) 0%, transparent 70%)' }} />
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="relative flex flex-wrap items-center justify-between gap-3 pacc-animate-in">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-xl font-bold text-white tracking-tight">QA Automation Intelligence Overview</h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[9px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2.5 py-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE TELEMETRY
+      <div className="relative flex flex-wrap items-center justify-between gap-2 pacc-animate-in">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-lg font-bold text-white tracking-tight leading-6">QA Automation Intelligence Overview</h1>
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[8px] font-bold tracking-[0.18em] text-emerald-300 border border-emerald-500/40 bg-emerald-500/10 rounded-full px-2 py-0.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pacc-pulse-dot" /> LIVE
             </span>
           </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Executive dashboard — live telemetry from <span className="text-sky-400 font-mono">{project.name}</span>
-            {' '}({batches.length} stored batch{batches.length === 1 ? '' : 'es'} • {filteredBatches.reduce((s, b) => s + b.totalTests, 0).toLocaleString()} test runs in view)
+          <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+            Executive dashboard — telemetry from <span className="text-sky-400 font-mono">{project.name}</span>
+            {' '}({filteredBatches.length} run{filteredBatches.length === 1 ? '' : 's'} in view · {totalExecuted.toLocaleString()} test executions)
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={handleRefresh}
             disabled={refreshing}
             title="Refresh Dashboard Telemetry"
             aria-label="Refresh Dashboard Telemetry"
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 disabled:cursor-wait text-slate-200 transition-colors"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 disabled:cursor-wait text-slate-200 transition-colors"
           >
             {refreshing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
           </button>
@@ -613,14 +507,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           {latest && (
             <button
               onClick={() => openReport(latest.htmlReportPath)}
-              className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-[0_0_18px_-6px_rgba(56,189,248,0.55)]"
+              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors shadow-[0_0_16px_-6px_rgba(56,189,248,0.55)]"
             >
               <ExternalLink className="w-3.5 h-3.5" /> Open Latest HTML Report
             </button>
           )}
           <button
             onClick={() => setWorkersModalOpen(true)}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 shadow-[0_0_18px_-6px_rgba(52,211,153,0.55)] transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_16px_-6px_rgba(52,211,153,0.55)] transition-colors"
           >
             <Play className="w-3.5 h-3.5 fill-current" /> Run Full Regression
           </button>
@@ -628,71 +522,61 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {reportError && (
-        <div className="px-4 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs">{reportError}</div>
+        <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px]">{reportError}</div>
       )}
       {refreshError && (
-        <div className="px-4 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs">
+        <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px]">
           Unable to refresh telemetry: {refreshError}
         </div>
       )}
 
-      {/* ── Filter bar ─────────────────────────────────────────────────────── */}
-      <div className="relative bg-pw-panel/80 backdrop-blur border border-pw-border rounded-xl px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-3 pacc-animate-in-delay-1">
-        <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">
-          <Filter className="w-3.5 h-3.5 text-sky-400" /> Filters
+      {/* ── Execution Scope toolbar (glassmorphic strip) ──────────────────── */}
+      <div className="relative flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-white/10 bg-pw-panel/70 backdrop-blur-md px-3 py-1.5 text-[10px] shadow-[0_10px_30px_-18px_rgba(2,6,23,0.9),inset_0_1px_0_rgba(255,255,255,0.06)] pacc-animate-in-delay-1" aria-label="Execution Scope">
+        <div className="flex items-center gap-1.5 text-slate-400 shrink-0">
+          <Filter className="w-3.5 h-3.5 text-sky-400" />
+          <span className="text-[9px] font-bold uppercase tracking-[0.16em] hidden md:inline">Execution Scope</span>
         </div>
 
-        {/* Time range */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-500 uppercase tracking-wide hidden lg:inline">Time</span>
-          <div className="flex items-center rounded-lg border border-pw-border overflow-hidden bg-pw-navy/60">
-            {([
-              ['last5', 'Last 5 Runs'],
-              ['last15', 'Last 15 Runs'],
-              ['all', 'All Time'],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setTimeRange(key)}
-                aria-pressed={timeRange === key}
-                className={`telemetry-pill px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-slate-100 ${timeRange === key ? 'active' : ''}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+        {/* Segmented scope pills — Latest Run is first and default */}
+        <div className="flex items-center rounded-md border border-pw-border overflow-hidden bg-pw-navy/70 shrink-0" role="group" aria-label="Time range">
+          {TIME_SCOPES.map(({ key, label }) => (
+            <button
+              key={key}
+              onClick={() => setTimeRange(key)}
+              aria-pressed={timeRange === key}
+              className={`telemetry-pill px-2 py-1 text-[10px] font-semibold whitespace-nowrap text-slate-400 hover:text-slate-100 transition-colors ${timeRange === key ? 'active' : ''}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
-        {/* Browser */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-500 uppercase tracking-wide hidden lg:inline">Browser</span>
-          <div className="flex items-center rounded-lg border border-pw-border overflow-hidden bg-pw-navy/60">
-            {([
-              ['all', 'All'],
-              ['chromium', 'Chromium'],
-              ['firefox', 'Firefox'],
-              ['webkit', 'WebKit'],
-            ] as const).map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setBrowser(key as 'all' | BrowserType)}
-                aria-pressed={browser === key}
-                className={`telemetry-pill px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-slate-100 ${browser === key ? 'active' : ''}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <span aria-hidden="true" className="hidden lg:block w-px h-4 bg-pw-border" />
 
-        {/* Environment */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-500 uppercase tracking-wide hidden lg:inline">Env</span>
+        {/* Compact Browser dropdown */}
+        <label className="flex items-center gap-1.5 text-slate-500 shrink-0">
+          <span className="text-[8px] font-bold uppercase tracking-[0.14em] hidden xl:inline">Browser</span>
+          <select
+            value={browser}
+            onChange={(e) => setBrowser(e.target.value as 'all' | BrowserType)}
+            aria-label="Browser filter"
+            className="h-6 bg-pw-navy/80 border border-pw-border rounded-md px-1.5 text-[10px] font-semibold text-slate-200 focus:outline-none focus:border-sky-500 max-w-[118px]"
+          >
+            <option value="all">All browsers</option>
+            <option value="chromium">Chromium</option>
+            <option value="firefox">Firefox</option>
+            <option value="webkit">WebKit</option>
+          </select>
+        </label>
+
+        {/* Compact Environment dropdown */}
+        <label className="flex items-center gap-1.5 text-slate-500 shrink-0">
+          <span className="text-[8px] font-bold uppercase tracking-[0.14em] hidden xl:inline">Env</span>
           <select
             value={environment}
             onChange={(e) => setEnvironment(e.target.value)}
             aria-label="Environment filter"
-            className="bg-pw-navy border border-pw-border rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-sky-500 max-w-[150px]"
+            className="h-6 bg-pw-navy/80 border border-pw-border rounded-md px-1.5 text-[10px] font-semibold text-slate-200 focus:outline-none focus:border-sky-500 max-w-[128px]"
           >
             <option value="all">All environments</option>
             {environments.map((env) => (
@@ -701,20 +585,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </option>
             ))}
           </select>
-        </div>
+        </label>
 
-        <div className="ml-auto flex items-center gap-3">
-          <span className="text-[10px] text-slate-500 tabular-nums">
-            {filteredBatches.length} batch{filteredBatches.length === 1 ? '' : 'es'} in view
+        {/* Inline filtered-run badge + reset */}
+        <div className="ml-auto flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1 text-[9px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded-full px-2 py-0.5 tabular-nums">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+            {filteredBatches.length} run{filteredBatches.length === 1 ? '' : 's'}
           </span>
           {filtersActive && (
             <button
               onClick={() => {
-                setTimeRange('last5');
+                setTimeRange('latest');
                 setBrowser('all');
                 setEnvironment('all');
               }}
-              className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-400 hover:text-sky-300 transition-colors"
+              className="flex items-center gap-1 text-[9px] font-semibold text-slate-400 hover:text-sky-300 transition-colors"
+              title="Reset to Latest Run · all browsers · all environments"
             >
               <RotateCcw className="w-3 h-3" /> Reset
             </button>
@@ -725,306 +612,287 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {/* ── Empty states ───────────────────────────────────────────────────── */}
       {!hasAnyBatches ? (
         <div className="relative rounded-2xl border border-sky-500/25 bg-gradient-to-br from-sky-950/40 via-pw-panel to-emerald-950/30 overflow-hidden pacc-animate-in-delay-2">
-          <div aria-hidden="true" className="absolute -top-24 left-1/2 -translate-x-1/2 w-[560px] h-[320px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(56,189,248,0.16) 0%, transparent 70%)' }} />
-          <div className="relative flex flex-col items-center text-center px-6 py-14">
-            <div className="w-20 h-20 rounded-2xl border border-sky-500/40 bg-sky-500/10 flex items-center justify-center pacc-halo">
-              <Rocket className="w-9 h-9 text-sky-300" />
+          <div aria-hidden="true" className="absolute -top-20 left-1/2 -translate-x-1/2 w-[520px] h-[280px] rounded-full" style={{ background: 'radial-gradient(ellipse at center, rgba(56,189,248,0.15) 0%, transparent 70%)' }} />
+          <div className="relative flex flex-col items-center text-center px-6 py-10">
+            <div className="w-16 h-16 rounded-2xl border border-sky-500/40 bg-sky-500/10 flex items-center justify-center pacc-halo">
+              <Rocket className="w-8 h-8 text-sky-300" />
             </div>
-            <h2 className="mt-6 text-2xl font-bold text-white tracking-tight">No telemetry yet — let&apos;s light up this dashboard</h2>
-            <p className="mt-2 text-sm text-slate-400 max-w-md">
-              <span className="text-sky-400 font-mono">{project.name}</span> is imported and scanned, but no execution has been recorded. Your first run will populate every KPI and chart here with real data.
+            <h2 className="mt-5 text-xl font-bold text-white tracking-tight">No telemetry yet — let&apos;s light up this dashboard</h2>
+            <p className="mt-1.5 text-xs text-slate-400 max-w-md">
+              <span className="text-sky-400 font-mono">{project.name}</span> is imported and scanned, but nothing has executed yet. Your first run will populate every KPI and chart here.
             </p>
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-300">
-              {[
-                'Project imported & scanned',
-                'Run the full regression',
-                'Watch KPIs come alive',
-              ].map((step, i) => (
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-300">
+              {['Project imported & scanned', 'Run the full regression', 'Watch KPIs come alive'].map((step, i) => (
                 <React.Fragment key={i}>
-                  <span className="flex items-center gap-1.5 border border-pw-border bg-pw-navy/70 rounded-full px-3 py-1.5">
+                  <span className="flex items-center gap-1.5 border border-pw-border bg-pw-navy/70 rounded-full px-3 py-1">
                     <span className="w-4 h-4 rounded-full bg-sky-500/25 text-sky-300 text-[9px] font-bold flex items-center justify-center">{i + 1}</span>
                     {step}
                   </span>
-                  {i < 2 && <ChevronRight className="w-4 h-4 text-slate-600" />}
+                  {i < 2 && <ChevronRight className="w-3.5 h-3.5 text-slate-600" />}
                 </React.Fragment>
               ))}
             </div>
             <button
               onClick={() => setWorkersModalOpen(true)}
-              className="mt-8 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold flex items-center gap-2 shadow-[0_0_32px_-8px_rgba(52,211,153,0.65)] transition-all hover:scale-[1.03]"
+              className="mt-6 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 shadow-[0_0_28px_-8px_rgba(52,211,153,0.65)] transition-all hover:scale-[1.03]"
             >
               <Play className="w-4 h-4 fill-current" /> Run Full Regression
             </button>
           </div>
         </div>
       ) : filteredBatches.length === 0 ? (
-        <div className="bg-pw-panel border border-pw-border rounded-2xl p-10 text-center pacc-animate-in-delay-2">
-          <FlaskConical className="w-8 h-8 text-slate-600 mx-auto" />
-          <h3 className="mt-3 text-base font-semibold text-slate-200">No batches match the current filters</h3>
-          <p className="mt-1 text-xs text-slate-500">Try widening the time range, or clearing the browser / environment filter.</p>
+        <div className="bg-pw-panel border border-pw-border rounded-2xl p-8 text-center pacc-animate-in-delay-2">
+          <FlaskConical className="w-7 h-7 text-slate-600 mx-auto" />
+          <h3 className="mt-2.5 text-sm font-semibold text-slate-200">No batches match the current scope</h3>
+          <p className="mt-1 text-[11px] text-slate-500">Try widening the time range, or clearing the browser / environment filter.</p>
           <button
             onClick={() => {
               setTimeRange('all');
               setBrowser('all');
               setEnvironment('all');
             }}
-            className="mt-4 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+            className="mt-3 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold inline-flex items-center gap-2 transition-colors"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Show all batches
+            <RotateCcw className="w-3.5 h-3.5" /> Show all runs
           </button>
         </div>
       ) : (
         <>
-          {/* ── KPI cards (3D tilt, glassmorphic, spring count-up) ─────────── */}
-          <p className="text-[10px] text-slate-500 -mb-3 flex items-center gap-1.5 px-0.5">
-            <Info className="w-3 h-3" /> Figures are the latest run in the current filter scope — tilt a card with your cursor — all-time totals pinned below each value.
-          </p>
-          <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-4">
-            <KpiCard tone="kpi-tone-sky" label="Discovered Tests" delayMs={0}
+          {/* ── KPI tiles — compact single-row horizontal strips ───────────── */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 pacc-animate-in">
+            <KpiTile tone="kpi-tone-sky" label="Discovered Tests" delayMs={0}
               icon={<CheckCircle2 className="w-4 h-4 text-sky-400" />}
               latestValue={animDiscovered} latestFormat={fmtInt}
-              allTimeValue={fmtInt(animExecuted)} allTimeCaption="executions recorded" />
-            <KpiPassRateCard latestRate={animRate} allTimeRate={animTotalRate} allTimeCaption={`${fmtInt(animExecuted)} runs`} delayMs={70} />
-            <KpiCard tone="kpi-tone-emerald" label="Total Passed" delayMs={140}
+              scopeValue={fmtInt(animExecuted)} scopeCaption="executions" />
+            <KpiPassRateTile latestRate={animRate} scopeRate={animTotalRate} scopeCaption={`${fmtInt(animExecuted)} runs`} delayMs={60} />
+            <KpiTile tone="kpi-tone-emerald" label="Total Passed" delayMs={120}
               icon={<CheckCircle2 className="w-4 h-4 text-emerald-400" />}
               latestValue={animPassed} latestFormat={fmtInt}
-              allTimeValue={fmtInt(animTotalPassed)} allTimeCaption={`${filteredBatches.length} batch${filteredBatches.length === 1 ? '' : 'es'}`} />
-            <KpiCard tone="kpi-tone-rose" label="Total Failed" delayMs={210}
+              scopeValue={fmtInt(animTotalPassed)} scopeCaption={`${filteredBatches.length} run${filteredBatches.length === 1 ? '' : 's'}`} />
+            <KpiTile tone="kpi-tone-rose" label="Total Failed" delayMs={180}
               icon={<AlertTriangle className="w-4 h-4 text-rose-400" />}
               latestValue={animFailed} latestFormat={fmtInt}
-              allTimeValue={fmtInt(animTotalFailed)} allTimeCaption={`${filteredBatches.length} batch${filteredBatches.length === 1 ? '' : 'es'}`} />
-            <KpiCard tone="kpi-tone-amber" label="Flaky / Skipped" delayMs={280}
+              scopeValue={fmtInt(animTotalFailed)} scopeCaption={`${filteredBatches.length} run${filteredBatches.length === 1 ? '' : 's'}`} />
+            <KpiTile tone="kpi-tone-amber" label="Flaky / Skipped" delayMs={240}
               icon={<Activity className="w-4 h-4 text-amber-400" />}
-              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[11px] font-semibold text-slate-400"> / {latestSkipped} skipped</span>}
-              allTimeValue={fmtInt(animTotalFlaky)} allTimeCaption={`${totalSkipped} skipped all-time`} />
-            <KpiCard tone="kpi-tone-indigo" label="Avg Duration" delayMs={350}
+              latestValue={animFlaky} latestFormat={fmtInt} latestSuffix={<span className="text-[10px] font-semibold text-slate-500">/{latestSkipped}</span>}
+              scopeValue={fmtInt(animTotalFlaky)} scopeCaption={`${totalSkipped} skipped`} />
+            <KpiTile tone="kpi-tone-indigo" label="Avg Duration" delayMs={300}
               icon={<Clock className="w-4 h-4 text-indigo-400" />}
-              latestValue={animDuration} latestFormat={(v) => fmtFixed(v, 1)} latestSuffix={<span className="text-[11px] font-semibold text-slate-400"> min</span>}
-              allTimeValue={`${fmtFixed(animAvgDuration, 1)} min`} allTimeCaption="mean per run" />
+              latestValue={animDuration} latestFormat={(v) => fmtFixed(v, 1)} latestSuffix={<span className="text-[9px] font-semibold text-slate-500"> min</span>}
+              scopeValue={`${fmtFixed(animAvgDuration, 1)} min`} scopeCaption="mean per run" />
           </div>
 
-          {/* ── Centrepiece charts: donut + isometric pillars ─────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            {/* (a) 3D extruded donut — latest batch composition */}
-            <section className="xl:col-span-5 bg-pw-panel border border-pw-border rounded-2xl p-4 flex flex-col shadow-[0_18px_44px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-1">
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-[11px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-2">
+          {/* ── Composition bar + history columns ──────────────────────────── */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+            {/* Segmented horizontal proportion bar + stat grid */}
+            <section className="xl:col-span-5 bg-pw-panel border border-pw-border rounded-xl p-3.5 flex flex-col shadow-[0_14px_36px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-1">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[10px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-[3px] bg-gradient-to-br from-sky-400 to-sky-700 shadow-[0_0_8px_rgba(56,189,248,0.6)]" />
                   Latest Batch Composition
                 </h2>
                 {latest && (
                   <button onClick={() => openReport(latest.htmlReportPath)} title="Open native Playwright HTML report"
-                    className="text-[10px] font-semibold text-sky-300 border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 rounded-full px-2.5 py-1 transition-colors flex items-center gap-1">
+                    className="flex items-center gap-1 text-[9px] font-semibold text-sky-300 border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 rounded-full pl-2.5 pr-1.5 py-0.5 transition-colors">
                     {batchShortLabel(latest)} <ChevronRight className="w-3 h-3" />
                   </button>
                 )}
               </div>
-              <div className="flex-1 flex items-center justify-center py-2">
-                {donutSlices.length === 0 ? (
-                  <p className="text-xs text-slate-500">Latest batch recorded 0 parsed test items.</p>
-                ) : (
-                  <svg viewBox="0 0 220 236" className="w-full max-w-[330px]" role="img" aria-label={`Latest batch breakdown: ${latestPassed} passed, ${latestFailed} failed, ${latestFlaky} flaky, ${latestSkipped} skipped`}>
-                    {/* ground shadow */}
-                    <ellipse cx={DONUT_CX} cy={222} rx={80} ry={9} fill="#020617" opacity={0.6} />
-                    {/* extrusion layer (bottom thickness) */}
-                    <g transform="translate(0,10)">
-                      {donutSlices.map((s) => (
-                        <path key={`ex-${s.name}`} d={annularSector(R_OUT, R_IN, s.start, s.end)} fill={s.dark} stroke="#020617" strokeWidth={1} />
-                      ))}
-                    </g>
-                    {/* top faces */}
-                    <g>
-                      {donutSlices.map((s) => {
-                        const exploded = explodedSlice === s.name;
-                        return (
-                          <path
-                            key={s.name}
-                            d={annularSector(R_OUT, R_IN, s.start, s.end)}
-                            fill={`url(#${s.grad})`}
-                            stroke="#0b1120"
-                            strokeWidth={2}
-                            strokeLinejoin="round"
-                            role="button"
-                            tabIndex={0}
-                            aria-label={`${s.name}: ${s.value} tests (${s.pct}%) — open details`}
-                            className={`donut-slice ${explodedSlice && !exploded ? 'dimmed' : ''}`}
-                            style={{ transform: exploded ? `translate(${s.explodeX}px, ${s.explodeY}px)` : undefined }}
-                            onMouseEnter={() => setExplodedSlice(s.name)}
-                            onMouseLeave={() => setExplodedSlice(null)}
-                            onFocus={() => setExplodedSlice(s.name)}
-                            onBlur={() => setExplodedSlice(null)}
-                            onClick={() => openSegmentDrawer(s.name)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                openSegmentDrawer(s.name);
-                              }
-                            }}
-                          />
-                        );
-                      })}
-                      {/* specular highlight arc across the top of the ring */}
-                      <path d={topArc(R_OUT - 7, 296, 64)} fill="none" stroke="#ffffff" strokeOpacity={0.4} strokeWidth={3.5} strokeLinecap="round" pointerEvents="none" />
-                    </g>
-                    {/* centre HUD */}
-                    <circle cx={DONUT_CX} cy={DONUT_CY} r={R_IN - 7} fill="url(#hudGlow)" stroke="rgba(56,189,248,0.35)" strokeWidth={1} />
-                    <text x={DONUT_CX} y={DONUT_CY - 8} textAnchor="middle" fill="#e2e8f0" fontSize={25} fontWeight={800} className="tabular-nums">
-                      {latestPassRate}%
-                    </text>
-                    <text x={DONUT_CX} y={DONUT_CY + 5} textAnchor="middle" fill="#7dd3fc" fontSize={7.5} fontWeight={700} letterSpacing={2.2}>
-                      PASS RATE
-                    </text>
-                    <text x={DONUT_CX} y={DONUT_CY + 19} textAnchor="middle" fill="#94a3b8" fontSize={8.5} className="tabular-nums">
-                      {latestTotal} tests
-                    </text>
-                  </svg>
-                )}
-              </div>
-              {/* legend */}
-              {donutSlices.length > 0 && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {donutSlices.map((s) => (
-                    <button
-                      key={s.name}
-                      onMouseEnter={() => setExplodedSlice(s.name)}
-                      onMouseLeave={() => setExplodedSlice(null)}
-                      onClick={() => openSegmentDrawer(s.name)}
-                      className="flex items-center gap-2 rounded-lg border border-pw-border/70 bg-pw-navy/60 hover:border-sky-500/40 hover:bg-sky-500/5 px-2.5 py-1.5 text-left transition-colors"
-                    >
-                      <span className="w-2.5 h-2.5 rounded-[4px] shrink-0" style={{ backgroundColor: ({ Passed: '#10b981', Failed: '#f43f5e', Skipped: '#64748b', Flaky: '#f59e0b' } as Record<string, string>)[s.name] }} />
-                      <span className="text-[11px] text-slate-300 truncate">{s.name}</span>
-                      <span className="ml-auto text-[11px] font-semibold text-slate-100 tabular-nums">{s.value}</span>
-                      <span className="text-[9px] text-slate-500 tabular-nums w-8 text-right">{s.pct}%</span>
-                    </button>
-                  ))}
-                </div>
+
+              {composition.total === 0 ? (
+                <p className="text-xs text-slate-500 mt-6 text-center">Latest run recorded 0 parsed test items.</p>
+              ) : (
+                <>
+                  {/* Proportion bar — exact counts always legible */}
+                  <div
+                    className="mt-3 h-4 rounded-full overflow-hidden flex bg-slate-800/80 ring-1 ring-inset ring-white/10"
+                    role="img"
+                    aria-label={`Latest run composition: ${composition.segments.map((s) => `${s.name} ${s.value} (${Math.round(s.pct)}%)`).join(', ')}`}
+                  >
+                    {composition.segments.map((s) => (
+                      <div
+                        key={s.name}
+                        className="seg-fill h-full flex items-center justify-center overflow-hidden"
+                        style={{ width: `${s.pct}%`, background: `linear-gradient(180deg, ${s.light} 0%, ${s.hex} 100%)` }}
+                        title={`${s.name}: ${s.value} (${Math.round(s.pct)}%)`}
+                      >
+                        {s.pct >= 9 && (
+                          <span className="text-[8px] font-extrabold leading-none tabular-nums" style={{ color: s.onDark }}>
+                            {Math.round(s.pct)}%
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Stat pill grid — counts + percentages, no hover required */}
+                  <div className="mt-2 grid grid-cols-4 gap-1.5">
+                    {composition.segments.map((s) => (
+                      <button
+                        key={s.name}
+                        onClick={() => openSegmentDrawer(s.name)}
+                        title={`Open ${s.name.toLowerCase()} tests`}
+                        className="group rounded-lg border border-pw-border/70 bg-pw-navy/60 hover:border-sky-500/40 hover:bg-sky-500/5 px-2 py-1.5 text-left transition-colors"
+                      >
+                        <span className="flex items-center gap-1 text-[8px] font-bold uppercase tracking-wider text-slate-500">
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: s.hex }} />
+                          {s.name}
+                        </span>
+                        <span className="mt-0.5 flex items-baseline gap-1">
+                          <span className="text-sm font-extrabold text-white tabular-nums leading-4">{s.value}</span>
+                          <span className="text-[8px] font-semibold text-slate-500 tabular-nums">{Math.round(s.pct)}%</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Footer strip: duration + pass-rate badge */}
+                  <div className="mt-auto flex items-center justify-between gap-2 pt-2 border-t border-white/5">
+                    <span className="flex items-center gap-1.5 text-[10px] text-slate-400" title="Wall-clock duration of the latest run">
+                      <Timer className="w-3.5 h-3.5 text-indigo-400" />
+                      <span className="tabular-nums text-slate-200 font-semibold">{latest ? formatMinutes(latest.durationMs) : '—'}</span>
+                      <span className="text-slate-600">· {latest ? batchFullLabel(latest) : ''}</span>
+                    </span>
+                    <span className={`inline-flex items-center gap-1 text-[9px] font-extrabold tracking-wide border rounded-full px-2 py-0.5 tabular-nums ${passBadgeTone}`}>
+                      <Activity className="w-3 h-3" /> {latestPassRate}% PASS
+                    </span>
+                  </div>
+                </>
               )}
             </section>
 
-            {/* (b) 3D isometric stacked pillars — batch history */}
-            <section className="xl:col-span-7 bg-pw-panel border border-pw-border rounded-2xl p-4 flex flex-col shadow-[0_18px_44px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[11px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-2">
+            {/* Batch Execution History — rounded stacked columns, counts always visible */}
+            <section className="xl:col-span-7 bg-pw-panel border border-pw-border rounded-xl p-3.5 flex flex-col shadow-[0_14px_36px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[10px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-[3px] bg-gradient-to-br from-emerald-400 to-emerald-800 shadow-[0_0_8px_rgba(52,211,153,0.55)]" />
-                  Batch History — 3D Pillars
+                  Batch Execution History
                 </h2>
-                <div className="flex items-center gap-3 text-[9px] font-semibold text-slate-400">
+                <div className="flex items-center gap-2 text-[8px] font-semibold text-slate-500">
                   <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-emerald-400" />Passed</span>
                   <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-rose-400" />Failed</span>
                   <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-[2px] bg-amber-400" />Flaky</span>
                 </div>
               </div>
-              <p className="text-[10px] text-slate-500 mt-1">Stacked per stored batch ({timeRange === 'all' ? 'all time' : timeRange === 'last15' ? 'last 15 runs' : 'last 5 runs'} in scope) — hover a pillar to elevate it.</p>
-              <div className="flex-1 min-h-[248px] mt-1">
+              <div className="h-48 mt-1.5">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={pillarData} margin={{ top: 18, right: 14, left: 0, bottom: 0 }} barCategoryGap="30%">
+                  <BarChart data={columnData} margin={{ top: 16, right: 4, left: 0, bottom: 0 }} barCategoryGap="30%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-                    <XAxis dataKey="label" stroke="#5b6b83" fontSize={10} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={12} />
-                    <YAxis stroke="#475569" fontSize={10} width={26} tickLine={false} axisLine={false} allowDecimals={false} />
+                    <XAxis dataKey="label" stroke="#5b6b83" fontSize={9} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={12} />
+                    <YAxis stroke="#475569" fontSize={9} width={22} tickLine={false} axisLine={false} allowDecimals={false} />
                     <Tooltip content={<ChartTooltip />} cursor={{ fill: 'rgba(148,163,184,0.07)' }} />
-                    <Bar dataKey="passed" name="Passed" stackId="pillar" fill="#10b981" maxBarSize={56} shape={<PassedPillar />} />
-                    <Bar dataKey="failed" name="Failed" stackId="pillar" fill="#f43f5e" maxBarSize={56} shape={<FailedPillar />} />
-                    <Bar dataKey="flaky" name="Flaky" stackId="pillar" fill="#f59e0b" maxBarSize={56} shape={<FlakyPillar />} />
+                    <Bar dataKey="passed" name="Passed" stackId="col" fill="url(#histGradPassed)" radius={[4, 4, 0, 0]} maxBarSize={44}>
+                      <LabelList dataKey="passed" position="insideTop" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#052e1f" fontSize={10} fontWeight={800} />
+                    </Bar>
+                    <Bar dataKey="failed" name="Failed" stackId="col" fill="url(#histGradFailed)" radius={[4, 4, 0, 0]} maxBarSize={44}>
+                      <LabelList dataKey="failed" position="insideTop" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#3f0713" fontSize={10} fontWeight={800} />
+                    </Bar>
+                    <Bar dataKey="flaky" name="Flaky" stackId="col" fill="url(#histGradFlaky)" radius={[4, 4, 0, 0]} maxBarSize={44}>
+                      <LabelList dataKey="total" position="top" formatter={(v: unknown) => (typeof v === 'number' && v > 0 ? String(v) : '')} fill="#e2e8f0" fontSize={10} fontWeight={800} />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </section>
           </div>
 
-          {/* ── Trend + folder/AI deep dive ────────────────────────────────── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-            {/* (c) glowing 3D-depth spline trend with toggle */}
-            <section className="xl:col-span-7 bg-pw-panel border border-pw-border rounded-2xl p-4 flex flex-col shadow-[0_18px_44px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[11px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-[3px] bg-gradient-to-br from-sky-400 to-indigo-700 shadow-[0_0_8px_rgba(56,189,248,0.6)]" />
-                  Stability Trend
+          {/* ── Trend vs SLA + folder/AI deep dive ─────────────────────────── */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+            {/* Composed gradient area (pass %) + background duration bars + 95% SLA line */}
+            <section className="xl:col-span-7 bg-pw-panel border border-pw-border rounded-xl p-3.5 flex flex-col shadow-[0_14px_36px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[10px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-[3px] bg-gradient-to-br from-emerald-400 to-indigo-800 shadow-[0_0_8px_rgba(52,211,153,0.6)]" />
+                  Pass Rate vs SLA
                 </h2>
-                <div className="flex items-center rounded-lg border border-pw-border overflow-hidden bg-pw-navy/60" role="tablist" aria-label="Trend metric">
-                  <button role="tab" aria-selected={trendMode === 'stability'}
-                    onClick={() => setTrendMode('stability')}
-                    className={`telemetry-pill px-3 py-1.5 text-[10px] font-bold text-slate-400 hover:text-slate-100 ${trendMode === 'stability' ? 'active' : ''}`}>
-                    Pass % Stability
-                  </button>
-                  <button role="tab" aria-selected={trendMode === 'duration'}
-                    onClick={() => setTrendMode('duration')}
-                    className={`telemetry-pill px-3 py-1.5 text-[10px] font-bold text-slate-400 hover:text-slate-100 ${trendMode === 'duration' ? 'active' : ''}`}>
-                    Batch Duration (s)
-                  </button>
-                </div>
+                <span className="text-[8px] font-bold tracking-wider text-sky-300/90 border border-sky-500/30 bg-sky-500/10 rounded-full px-2 py-0.5">
+                  SLA 95%
+                </span>
               </div>
-              <div className="flex-1 min-h-[248px] mt-2">
+              <div className="h-48 mt-1.5">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={trendData} margin={{ top: 16, right: 12, left: 0, bottom: 0 }}>
+                  <ComposedChart data={trendData} margin={{ top: 14, right: 4, left: 0, bottom: 0 }} barCategoryGap="36%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-                    <XAxis dataKey="label" stroke="#5b6b83" fontSize={10} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={14} />
-                    {trendMode === 'stability' ? (
-                      <YAxis domain={[0, 100]} stroke="#475569" fontSize={10} width={26} tickLine={false} axisLine={false} />
-                    ) : (
-                      <YAxis domain={[0, (max: number) => Math.max(10, Math.ceil(max * 1.25))]} stroke="#475569" fontSize={10} width={30} tickLine={false} axisLine={false} />
-                    )}
+                    <XAxis dataKey="label" stroke="#5b6b83" fontSize={9} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={14} />
+                    <YAxis yAxisId="pct" domain={[0, 100]} stroke="#475569" fontSize={9} width={24} tickLine={false} axisLine={false} tickFormatter={(v: number) => `${v}%`} />
+                    <YAxis yAxisId="dur" orientation="right" hide domain={[0, (max: number) => Math.max(10, max * 3.2)]} />
                     <Tooltip content={<ChartTooltip />} cursor={{ stroke: 'rgba(125,211,252,0.45)', strokeWidth: 1.2, strokeDasharray: '4 3' }} />
-                    <Area
-                      type="monotone"
-                      dataKey={trendMode === 'stability' ? 'passPct' : 'durationSec'}
-                      name={trendMode === 'stability' ? 'Pass %' : 'Duration (s)'}
-                      stroke={trendMode === 'stability' ? '#38bdf8' : '#a5b4fc'}
-                      strokeWidth={2.5}
-                      fill={trendMode === 'stability' ? 'url(#trendGradSky)' : 'url(#trendGradIndigo)'}
-                      filter={trendMode === 'stability' ? 'url(#trendGlowSky)' : 'url(#trendGlowIndigo)'}
-                      dot={false}
-                      activeDot={<PulseDot stroke={trendMode === 'stability' ? '#38bdf8' : '#a5b4fc'} />}
+                    <ReferenceLine
+                      yAxisId="pct"
+                      y={95}
+                      stroke="#38bdf8"
+                      strokeDasharray="6 4"
+                      strokeOpacity={0.75}
+                      label={{ value: '95% SLA Target', position: 'insideTopRight', fill: '#7dd3fc', fontSize: 9, fontWeight: 700 }}
                     />
-                  </AreaChart>
+                    <Bar
+                      yAxisId="dur"
+                      dataKey="durationSec"
+                      name="Duration (s)"
+                      fill="url(#durBarGrad)"
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={26}
+                    />
+                    <Area
+                      yAxisId="pct"
+                      type="monotone"
+                      dataKey="passPct"
+                      name="Pass %"
+                      stroke="#34d399"
+                      strokeWidth={2.5}
+                      fill="url(#trendAreaGrad)"
+                      filter="url(#trendGlowEmerald)"
+                      dot={{ r: 3, fill: '#34d399', stroke: '#0b1120', strokeWidth: 1.5 }}
+                      activeDot={<PulseDot stroke="#34d399" />}
+                    >
+                      <LabelList dataKey="passPct" position="top" formatter={(v: unknown) => (typeof v === 'number' ? `${v}%` : '')} fill="#a7f3d0" fontSize={9} fontWeight={800} />
+                    </Area>
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
             </section>
 
-            {/* (d) module/folder density ⇄ AI root-cause depth bars */}
-            <section className="xl:col-span-5 bg-pw-panel border border-pw-border rounded-2xl p-4 flex flex-col shadow-[0_18px_44px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-3">
+            {/* Folder health ⇄ AI root-cause — bevel bars with drill-down */}
+            <section className="xl:col-span-5 bg-pw-panel border border-pw-border rounded-xl p-3.5 flex flex-col shadow-[0_14px_36px_-22px_rgba(0,0,0,0.8)] pacc-animate-in-delay-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[11px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-2">
+                <h2 className="text-[10px] font-bold text-slate-300 uppercase tracking-[0.16em] flex items-center gap-1.5">
                   {deepDive === 'folders'
                     ? <><FolderTree className="w-3.5 h-3.5 text-sky-400" /> Folder Health</>
                     : <><Sparkles className="w-3.5 h-3.5 text-rose-400" /> AI Failure Root-Cause</>}
                 </h2>
-                <div className="flex items-center rounded-lg border border-pw-border overflow-hidden bg-pw-navy/60" role="tablist" aria-label="Deep-dive dataset">
+                <div className="flex items-center rounded-md border border-pw-border overflow-hidden bg-pw-navy/60" role="tablist" aria-label="Deep-dive dataset">
                   <button role="tab" aria-selected={deepDive === 'folders'} onClick={() => setDeepDive('folders')}
-                    className={`telemetry-pill px-2.5 py-1.5 text-[10px] font-bold text-slate-400 hover:text-slate-100 ${deepDive === 'folders' ? 'active' : ''}`}>
+                    className={`telemetry-pill px-2 py-1 text-[9px] font-bold text-slate-400 hover:text-slate-100 ${deepDive === 'folders' ? 'active' : ''}`}>
                     Folders
                   </button>
                   <button role="tab" aria-selected={deepDive === 'ai'} onClick={() => setDeepDive('ai')}
-                    className={`telemetry-pill px-2.5 py-1.5 text-[10px] font-bold text-slate-400 hover:text-slate-100 ${deepDive === 'ai' ? 'active' : ''}`}>
+                    className={`telemetry-pill px-2 py-1 text-[9px] font-bold text-slate-400 hover:text-slate-100 ${deepDive === 'ai' ? 'active' : ''}`}>
                     AI Root-Cause
                   </button>
                 </div>
               </div>
-              <p className="text-[10px] text-slate-500 mt-1">
-                {deepDive === 'folders'
-                  ? 'Pass density per spec folder — click a row to inspect its tests.'
-                  : 'Failure categories assigned by failure intelligence — click a row to inspect them.'}
-              </p>
 
-              <div className="flex-1 mt-2 overflow-y-auto max-h-[300px] pr-0.5">
+              <div className="flex-1 mt-1.5 overflow-y-auto max-h-48 pr-0.5">
                 {deepDive === 'folders' ? (
                   folderHealth.length === 0 ? (
-                    <p className="text-xs text-slate-500 text-center pt-10">No discovered tests yet — rescan the project to populate folder health.</p>
+                    <p className="text-xs text-slate-500 text-center pt-8">Rescan the project to populate folder health.</p>
                   ) : (
-                    <div className="space-y-1.5">
+                    <div className="space-y-1">
                       {folderHealth.map((f) => (
                         <button key={f.folder} onClick={() => openFolderDrawer(f.folder)}
-                          className="w-full text-left rounded-xl border border-transparent hover:border-pw-border hover:bg-pw-navy/60 px-2.5 py-2 transition-colors group"
+                          className="w-full text-left rounded-lg border border-transparent hover:border-pw-border hover:bg-pw-navy/60 px-2 py-1.5 transition-colors"
                           title={f.folder}>
-                          <div className="flex items-center gap-3">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${f.passPct >= 90 ? 'bg-emerald-400' : f.passPct >= 70 ? 'bg-amber-400' : 'bg-rose-400'}`} />
-                            <span className="font-mono text-[11px] text-slate-200 truncate">{folderDisplay(f.folder)}</span>
+                          <div className="flex items-center gap-2">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${f.passPct >= 90 ? 'bg-emerald-400' : f.passPct >= 70 ? 'bg-amber-400' : 'bg-rose-400'}`} />
+                            <span className="font-mono text-[10px] text-slate-200 truncate">{folderDisplay(f.folder)}</span>
                             <span className="ml-auto flex items-baseline gap-2 shrink-0">
-                              <span className="text-[12px] font-bold text-slate-100 tabular-nums">{f.passPct}<span className="text-[9px] text-slate-500">%</span></span>
-                              <span className="text-[9px] text-rose-400/90 tabular-nums w-14 text-right">{f.failed} failing</span>
+                              <span className="text-[11px] font-extrabold text-slate-100 tabular-nums">{f.passPct}<span className="text-[8px] text-slate-500">%</span></span>
+                              <span className="text-[8px] text-rose-400/90 tabular-nums w-11 text-right">{f.failed} failing</span>
                             </span>
                           </div>
-                          <div className="mt-1.5 flex items-center gap-2">
-                            <div className="bevel-track h-[9px] flex-1">
+                          <div className="mt-1 flex items-center gap-2">
+                            <div className="bevel-track h-[7px] flex-1">
                               <div
                                 className={`bevel-fill h-full ${f.passPct < 70 ? 'bevel-fill-rose' : ''}`}
                                 style={{ width: `${Math.max(f.passPct, 2)}%`, background: f.passPct < 70
@@ -1034,32 +902,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                     : 'linear-gradient(180deg,#6ee7b7 0%,#10b981 45%,#047857 100%)' }}
                               />
                             </div>
-                            <span className="text-[9px] text-slate-500 tabular-nums w-14 text-right">{f.total} tests</span>
+                            <span className="text-[8px] text-slate-500 tabular-nums w-11 text-right">{f.total} tests</span>
                           </div>
                         </button>
                       ))}
                     </div>
                   )
                 ) : aiRootCause.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center text-center gap-2 pt-8 px-4">
-                    <AlertTriangle className="w-7 h-7 text-slate-600" />
-                    <p className="text-xs text-slate-400">No analyzed failures in this filter scope.</p>
-                    <p className="text-[10px] text-slate-500 leading-relaxed">Failures are auto-analyzed after each run when the offline engine is active. Open <strong className="text-slate-300">Failure Intelligence</strong> and Analyze a batch — its category distribution will appear here.</p>
+                  <div className="flex flex-col items-center justify-center text-center gap-1.5 pt-6 px-4">
+                    <AlertTriangle className="w-6 h-6 text-slate-600" />
+                    <p className="text-[11px] text-slate-400">No analyzed failures in this scope.</p>
+                    <p className="text-[9px] text-slate-500 leading-relaxed">Analyze a batch in <strong className="text-slate-300">Failure Intelligence</strong> — its category distribution will appear here.</p>
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1">
                     {aiRootCause.map((r) => (
                       <button key={r.name} onClick={() => openCategoryDrawer(r.name, r.list)}
-                        className="w-full text-left rounded-xl border border-transparent hover:border-pw-border hover:bg-pw-navy/60 px-2.5 py-2 transition-colors">
-                        <div className="flex items-center gap-3">
-                          <span className="text-[11px] text-slate-200 truncate">{r.name}</span>
-                          <span className="ml-auto text-[11px] font-bold text-rose-200 tabular-nums">{r.count}</span>
+                        className="w-full text-left rounded-lg border border-transparent hover:border-pw-border hover:bg-pw-navy/60 px-2 py-1.5 transition-colors">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] text-slate-200 truncate">{r.name}</span>
+                          <span className="ml-auto text-[10px] font-extrabold text-rose-200 tabular-nums">{r.count}</span>
                         </div>
-                        <div className="mt-1.5 flex items-center gap-2">
-                          <div className="bevel-track h-[9px] flex-1">
+                        <div className="mt-1 flex items-center gap-2">
+                          <div className="bevel-track h-[7px] flex-1">
                             <div className="bevel-fill bevel-fill-rose h-full" style={{ width: `${Math.max((r.count / Math.max(maxAiCount, 1)) * 100, 4)}%`, background: 'linear-gradient(180deg,#fda4af 0%,#f43f5e 45%,#9f1239 100%)' }} />
                           </div>
-                          <span className="text-[9px] text-slate-500 w-14 text-right">failures</span>
+                          <span className="text-[8px] text-slate-500 w-11 text-right">failures</span>
                         </div>
                       </button>
                     ))}
@@ -1072,8 +940,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       )}
 
       {/* ── Data provenance footnote ─────────────────────────────────────── */}
-      <p className="relative text-[9px] text-slate-600 flex items-center gap-1.5 px-0.5">
-        <Info className="w-3 h-3 shrink-0" /> Every figure on this page is bound to stored execution data — SQLite <span className="font-mono text-slate-500">batches · discovered_tests · failure_analyses</span>. No sample or hard-coded values.
+      <p className="relative text-[8px] text-slate-600 flex items-center gap-1.5 px-0.5">
+        <Info className="w-2.5 h-2.5 shrink-0" /> Every figure is bound to stored execution data — SQLite <span className="font-mono text-slate-500">batches · discovered_tests · failure_analyses</span>. No sample values.
       </p>
 
       {/* ── Drill-down drawer ─────────────────────────────────────────────── */}
@@ -1081,12 +949,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label={drawer.title}>
           <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-[2px] pacc-backdrop-in" onClick={() => setDrawer(null)} />
           <aside className="absolute right-0 top-0 h-full w-full max-w-md bg-pw-panel border-l border-pw-border flex flex-col shadow-2xl pacc-drawer-in">
-            <div className="flex items-start justify-between gap-3 p-5 border-b border-pw-border bg-gradient-to-br from-slate-800/60 to-transparent">
+            <div className="flex items-start justify-between gap-3 p-4 border-b border-pw-border bg-gradient-to-br from-slate-800/60 to-transparent">
               <div className="min-w-0">
-                <div className={`flex items-center gap-2 text-[9px] font-bold uppercase tracking-[0.18em] ${DRAWER_TONE[drawer.tone].icon}`}>
+                <div className={`flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.18em] ${DRAWER_TONE[drawer.tone].icon}`}>
                   <FileBarChart2 className="w-3.5 h-3.5" /> Drill-down
                 </div>
-                <h3 className="mt-1 text-base font-bold text-white truncate" title={drawer.title}>{drawer.title}</h3>
+                <h3 className="mt-0.5 text-sm font-bold text-white truncate" title={drawer.title}>{drawer.title}</h3>
                 <p className="mt-1 text-[10px] text-slate-400 leading-snug">{drawer.subtitle}</p>
                 {drawer.statsStrip && (
                   <p className="mt-1.5 inline-flex text-[9px] font-semibold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded px-2 py-0.5 tabular-nums">{drawer.statsStrip}</p>
@@ -1098,7 +966,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 overflow-y-auto p-3">
               {drawer.mode === 'tests' ? (
                 (drawer.tests ?? []).length === 0 ? (
                   <p className="text-center text-xs text-slate-500 pt-10">No tests match this segment in the current scan.</p>
@@ -1140,16 +1008,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               )}
             </div>
 
-            <div className="p-4 border-t border-pw-border space-y-2">
+            <div className="p-3.5 border-t border-pw-border space-y-1.5">
               <button
                 onClick={() => openReport(drawer.reportPath)}
                 disabled={!drawer.reportPath}
                 title={drawer.reportPath ? 'Open the native Playwright HTML report for the latest batch in scope' : 'No HTML report stored for the latest batch'}
-                className="w-full px-4 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                className="w-full px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold flex items-center justify-center gap-2 transition-colors"
               >
                 <ExternalLink className="w-4 h-4" /> Open Native Playwright HTML Report
               </button>
-              <p className="text-[8px] text-slate-600 text-center">Esc or click outside to close · report belongs to the latest batch in the current filter scope</p>
+              <p className="text-[8px] text-slate-600 text-center">Esc or click outside to close · report belongs to the latest batch in scope</p>
             </div>
           </aside>
         </div>
@@ -1171,9 +1039,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   );
 };
 
-/* ── 3D tilt KPI card ───────────────────────────────────────────────────────── */
+/* ── Compact 3D-tilt KPI tile (horizontal strip) ────────────────────────────── */
 
-interface KpiCardProps {
+interface KpiTileProps {
   tone: string;
   label: string;
   icon: React.ReactNode;
@@ -1181,50 +1049,49 @@ interface KpiCardProps {
   latestValue: number;
   latestFormat: (v: number) => string;
   latestSuffix?: React.ReactNode;
-  allTimeValue: string;
-  allTimeCaption: string;
-  extra?: React.ReactNode;
+  scopeValue: string;
+  scopeCaption: string;
 }
 
-const KpiCard: React.FC<KpiCardProps> = ({ tone, label, icon, delayMs = 0, latestValue, latestFormat, latestSuffix, allTimeValue, allTimeCaption, extra }) => {
+const KpiTile: React.FC<KpiTileProps> = ({ tone, label, icon, delayMs = 0, latestValue, latestFormat, latestSuffix, scopeValue, scopeCaption }) => {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
   const onMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const ry = ((e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)) * 9;
-    const rx = -((e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)) * 7;
+    const ry = ((e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)) * 6;
+    const rx = -((e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)) * 5;
     setTilt({ rx, ry });
   };
   const onMouseLeave = () => setTilt({ rx: 0, ry: 0 });
 
   return (
-    <div className="kpi-scene h-36 pacc-animate-in" style={{ animationDelay: `${delayMs}ms` }}>
+    <div className="kpi-scene h-[4.5rem] pacc-animate-in" style={{ animationDelay: `${delayMs}ms` }}>
       <div
-        className={`kpi-tilt ${tone}`}
+        className={`kpi-tilt ${tone} h-full`}
         style={{ transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)` }}
         onMouseMove={onMouseMove}
         onMouseLeave={onMouseLeave}
+        role="group"
+        aria-label={`${label}: latest ${latestFormat(latestValue)}, scope ${scopeValue}`}
       >
         <div className="kpi-glass h-full">
-          <div className="kpi-face-pad p-3 flex flex-col h-full">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[10px] leading-none text-slate-400 min-w-0" title={label}>
-                <span className="shrink-0">{icon}</span>
-                <span className="truncate font-semibold">{label}</span>
+          <div className="kpi-face-pad h-full flex items-center gap-2 px-2.5 py-2">
+            <span className="kpi-tile-badge w-8 h-8 shrink-0 rounded-lg border border-white/10 bg-slate-900/60 flex items-center justify-center">
+              {icon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span className="text-[7px] font-bold uppercase tracking-[0.14em] text-slate-400 truncate">{label}</span>
+                <span className="ml-auto text-[6px] font-extrabold tracking-[0.18em] shrink-0" style={{ color: 'var(--tone-text)' }}>LATEST</span>
               </div>
-              <span className="text-[7px] font-bold tracking-[0.2em] text-sky-300/90 bg-sky-500/10 border border-sky-500/25 rounded px-1.5 py-0.5 shrink-0">LATEST</span>
-            </div>
-            <div className="mt-auto flex items-end justify-between gap-2">
-              <div className="text-[26px] leading-none font-extrabold text-white tabular-nums tracking-tight">
+              <div className="text-xl leading-6 font-extrabold text-white tabular-nums tracking-tight">
                 {latestFormat(latestValue)}
                 {latestSuffix}
               </div>
-              {extra}
             </div>
-            <div className="mt-1.5 pt-1.5 border-t border-white/5 flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[7px] font-bold tracking-[0.2em] shrink-0" style={{ color: 'var(--tone-text)' }}>ALL TIME</span>
-              <span className="text-[10px] font-semibold text-slate-300 tabular-nums truncate" title={`All-time: ${allTimeValue} · ${allTimeCaption}`}>
-                {allTimeValue} <span className="font-normal text-slate-500">· {allTimeCaption}</span>
-              </span>
+            <div className="shrink-0 text-right border-l border-white/5 pl-2">
+              <div className="text-[6px] font-extrabold tracking-[0.18em] text-slate-500">IN SCOPE</div>
+              <div className="text-[10px] font-bold text-slate-200 tabular-nums leading-3.5 mt-0.5">{scopeValue}</div>
+              <div className="text-[6px] text-slate-600 max-w-[56px] leading-tight truncate" title={scopeCaption}>{scopeCaption}</div>
             </div>
           </div>
         </div>
@@ -1233,45 +1100,68 @@ const KpiCard: React.FC<KpiCardProps> = ({ tone, label, icon, delayMs = 0, lates
   );
 };
 
-/** Pass-rate variant with the live radial arc gauge. */
-const KpiPassRateCard: React.FC<{ latestRate: number; allTimeRate: number; allTimeCaption: string; delayMs?: number }> = ({
+/** Pass-rate tile — mini radial arc gauge instead of the icon badge. */
+const KpiPassRateTile: React.FC<{ latestRate: number; scopeRate: number; scopeCaption: string; delayMs?: number }> = ({
   latestRate,
-  allTimeRate,
-  allTimeCaption,
+  scopeRate,
+  scopeCaption,
   delayMs = 0,
 }) => {
-  const R = 17;
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
+  const onMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ry = ((e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)) * 6;
+    const rx = -((e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)) * 5;
+    setTilt({ rx, ry });
+  };
+  const R = 14;
   const CIRC = 2 * Math.PI * R;
   const offset = CIRC * (1 - Math.min(Math.max(latestRate, 0), 100) / 100);
   const healthy = latestRate >= 90;
+
   return (
-    <KpiCard
-      tone="kpi-tone-emerald"
-      label="Pass Rate"
-      delayMs={delayMs}
-      icon={<Activity className="w-4 h-4 text-emerald-400" />}
-      latestValue={latestRate}
-      latestFormat={(v) => `${Math.round(v)}%`}
-      allTimeValue={`${Math.round(allTimeRate)}%`}
-      allTimeCaption={allTimeCaption}
-      extra={
-        <svg viewBox="0 0 48 48" className="w-12 h-12 shrink-0" role="img" aria-label={`Pass rate ring ${Math.round(latestRate)}%`}>
-          <g transform="rotate(-90 24 24)">
-            <circle cx="24" cy="24" r={R} fill="none" stroke="#1e293b" strokeWidth="5.5" />
-            <circle
-              cx="24" cy="24" r={R} fill="none"
-              stroke={healthy ? 'url(#passRingGrad)' : '#f59e0b'}
-              strokeWidth="5.5" strokeLinecap="round"
-              strokeDasharray={CIRC}
-              strokeDashoffset={offset}
-              style={{ transition: 'stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1)' }}
-            />
-          </g>
-          <text x="24" y="25" textAnchor="middle" dominantBaseline="central" fill="#a7f3d0" fontSize={10.5} fontWeight={800} className="tabular-nums">
-            {Math.round(latestRate)}
-          </text>
-        </svg>
-      }
-    />
+    <div className="kpi-scene h-[4.5rem] pacc-animate-in" style={{ animationDelay: `${delayMs}ms` }}>
+      <div
+        className="kpi-tilt kpi-tone-emerald h-full"
+        style={{ transform: `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)` }}
+        onMouseMove={onMouseMove}
+        onMouseLeave={() => setTilt({ rx: 0, ry: 0 })}
+        role="group"
+        aria-label={`Pass Rate: latest ${Math.round(latestRate)}%, scope ${Math.round(scopeRate)}%`}
+      >
+        <div className="kpi-glass h-full">
+          <div className="kpi-face-pad h-full flex items-center gap-2 px-2.5 py-2">
+            <svg viewBox="0 0 40 40" className="w-9 h-9 shrink-0" role="img" aria-label={`Pass rate ring ${Math.round(latestRate)}%`}>
+              <g transform="rotate(-90 20 20)">
+                <circle cx="20" cy="20" r={R} fill="none" stroke="#1e293b" strokeWidth="4.5" />
+                <circle
+                  cx="20" cy="20" r={R} fill="none"
+                  stroke={healthy ? 'url(#passRingGrad)' : '#f59e0b'}
+                  strokeWidth="4.5" strokeLinecap="round"
+                  strokeDasharray={CIRC}
+                  strokeDashoffset={offset}
+                  style={{ transition: 'stroke-dashoffset 0.75s cubic-bezier(0.22, 1, 0.36, 1)' }}
+                />
+              </g>
+              <text x="20" y="21" textAnchor="middle" dominantBaseline="central" fill="#a7f3d0" fontSize={9.5} fontWeight={800} className="tabular-nums">
+                {Math.round(latestRate)}
+              </text>
+            </svg>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1">
+                <span className="text-[7px] font-bold uppercase tracking-[0.14em] text-slate-400 truncate">Pass Rate</span>
+                <span className="ml-auto text-[6px] font-extrabold tracking-[0.18em] text-emerald-300 shrink-0">LATEST</span>
+              </div>
+              <div className="text-xl leading-6 font-extrabold text-white tabular-nums tracking-tight">{Math.round(latestRate)}%</div>
+            </div>
+            <div className="shrink-0 text-right border-l border-white/5 pl-2">
+              <div className="text-[6px] font-extrabold tracking-[0.18em] text-slate-500">IN SCOPE</div>
+              <div className="text-[10px] font-bold text-slate-200 tabular-nums leading-3.5 mt-0.5">{Math.round(scopeRate)}%</div>
+              <div className="text-[6px] text-slate-600 max-w-[56px] leading-tight truncate" title={scopeCaption}>{scopeCaption}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 };

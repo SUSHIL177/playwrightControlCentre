@@ -1,3 +1,19 @@
+# Playwright Automation Control Center v1.12.0
+
+## What's New in v1.12.0 (compact, executive-density dashboard refinement)
+
+A pure layout/visual refinement of the v1.11.0 dashboard — same SQLite-bound telemetry, tighter presentation, zero hover-only figures:
+
+1. **High-density layout**: page padding `p-4 space-y-4`, cards `p-3.5`, chart bodies `h-48` (192px), one-line KPI row.
+2. **Compact KPI tiles**: 6 single-row horizontal strips — icon badge, `text-xl font-extrabold` figure with LATEST micro-chip, pinned IN SCOPE totals on the right rail, slimmer 3D tilt (6°/5°). Pass Rate keeps the radial arc gauge (mini 36px ring).
+3. **Execution Scope toolbar**: one inline glassmorphic `h-9` strip — segmented pills ordered **`Latest Run (1)` (default) → `Last 5 Runs` → `Last 15 Runs` → `All Runs`**, compact Browser & Environment dropdowns, inline filtered-run badge, single Reset chip. Latest Run is now the default lens everywhere (KPIs, composition bar, history, trend, drawer).
+4. **Donut removed → Segmented Proportion Bar + stat pill grid**: `h-4` stacked passed/failed/flaky/skipped bar with inline % labels inside wide segments, per-segment click-through, a 4-column exact-count pill grid (count + %), and a footer strip (wall-clock duration + pass-rate badge) — readable without hovering.
+5. **Batch Execution History**: isometric 3D pillars replaced by crisp rounded stacked columns (`radius={[4,4,0,0]}`) with **always-on `<LabelList>` counts** — Passed/Failed inside segments, total run count above each column.
+6. **Pass Rate vs SLA**: trend is now a `ComposedChart` — emerald gradient `<Area>` with glow, visible dots and permanent `%` labels, paired with subtle background duration bars and a dashed **`95% SLA Target` `<ReferenceLine>`**. Both metrics readable at a glance; the metric toggle pill is gone.
+7. ui-smoke: scope/KPI/composition assertions updated (77 checks, all passing).
+
+Verification (all passing): `npm run typecheck`, `npm run build`, `node scripts/verify/ui-smoke.js` (77 checks), `node scripts/verify/framework-audit.js`, `node scripts/verify/run-health.js`, `node scripts/verify/healing-e2e.js`.
+
 # Playwright Automation Control Center v1.11.0
 
 ## What's New in v1.11.0 (Test Advisor removed · executive 3D telemetry dashboard)
