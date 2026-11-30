@@ -174,30 +174,6 @@ function findTestBlock(source: string, wanted: string, offsets: number[]): TestB
   return null;
 }
 
-/** A test block plus its raw title — one entry per test() statement in the file. */
-export interface DiscoveredTestBlock extends TestBlockExtraction {
-  title: string;
-}
-
-/**
- * Enumerate EVERY test block in a spec file — the advisor's import-time analysis is built
- * on this (no discovery run, no execution history). Blocks that cannot be isolated are
- * returned with `found: false` and a `reason`.
- */
-export function extractTestBlocks(source: string): DiscoveredTestBlock[] {
-  const offsets = lineStartOffsets(source);
-  const blocks: DiscoveredTestBlock[] = [];
-  let match: RegExpExecArray | null;
-  TEST_CALL.lastIndex = 0;
-  while ((match = TEST_CALL.exec(source)) !== null) {
-    const quoteIndex = match.index + match[0].length - 1;
-    const str = readStringLiteral(source, quoteIndex);
-    const title = str?.value ?? '';
-    blocks.push({ ...extractionFromMatch(source, match, offsets), title });
-  }
-  return blocks;
-}
-
 const cleanLine = (raw: string): string =>
   raw
     .trim()

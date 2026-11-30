@@ -24,7 +24,6 @@ import { ReportsCenterPage } from './pages/ReportsCenterPage';
 import { ExecutionHistoryPage } from './pages/ExecutionHistoryPage';
 import { ArtifactsPage } from './pages/ArtifactsPage';
 import { FlakyAndPerformancePage, SchedulerPage, SettingsPage } from './pages/IntelligenceAndSchedulerPages';
-import { TestAdvisorPage } from './pages/TestAdvisorPage';
 import { FrameworkAuditPage } from './pages/FrameworkAuditPage';
 
 async function safeInvoke<T>(label: string, promise: Promise<T>, fallback: T): Promise<T> {
@@ -334,10 +333,6 @@ export default function App() {
 
           {(route === 'flaky' || route === 'cross-browser') && (
             <FlakyAndPerformancePage mode={route} project={activeProject} refreshKey={executionVersion} />
-          )}
-
-          {route === 'improve' && (
-            <TestAdvisorPage project={activeProject} refreshKey={executionVersion} />
           )}
 
           {route === 'code-audit' && (

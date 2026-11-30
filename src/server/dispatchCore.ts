@@ -11,7 +11,6 @@ import { runHealthService } from '../main/services/RunHealthService';
 import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
-import { ImprovementAdvisorService } from '../main/services/ImprovementAdvisorService';
 import { frameworkAuditService } from '../main/services/FrameworkAuditService';
 import { DesktopOnlyError } from '../main/platform/runtime';
 import { reposRoot, tenantContext } from '../main/platform/tenant';
@@ -34,7 +33,6 @@ export interface DispatchServices {
   settings: SettingsService;
   artifacts: ArtifactCatalogService;
   specAnalysis: SpecAnalysisService;
-  improvement: ImprovementAdvisorService;
   audit: typeof frameworkAuditService;
 }
 
@@ -257,12 +255,6 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return analyticsService.getCrossBrowserMatrix(args[0]);
       case 'getTestSteps':
         return services.specAnalysis.getTestSteps(args[0], args[1]);
-      case 'getImprovementAdvisor':
-        return services.improvement.analyze(args[0]);
-      case 'applyAdvisorFix':
-        return services.improvement.applyFix(args[0]);
-      case 'revertAdvisorFix':
-        return services.improvement.revertFix(args[0]);
       case 'runFrameworkAudit':
         return services.audit.auditProject(args[0]);
       case 'getFrameworkAudit':

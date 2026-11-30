@@ -18,7 +18,6 @@ const SchedulerAndReportService_1 = require("./services/SchedulerAndReportServic
 const SettingsService_1 = require("./services/SettingsService");
 const ArtifactCatalogService_1 = require("./services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("./services/SpecAnalysisService");
-const ImprovementAdvisorService_1 = require("./services/ImprovementAdvisorService");
 const FrameworkAuditService_1 = require("./services/FrameworkAuditService");
 const RunHealthService_1 = require("./services/RunHealthService");
 const LocalBridgeServer_1 = require("./server/LocalBridgeServer");
@@ -35,8 +34,7 @@ const analyticsService = new AnalyticsIntelligenceService_1.AnalyticsIntelligenc
 const schedulerReportService = new SchedulerAndReportService_1.SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService_1.ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService_1.SpecAnalysisService();
-const improvementAdvisorService = new ImprovementAdvisorService_1.ImprovementAdvisorService();
-const bridgeServer = new LocalBridgeServer_1.LocalBridgeServer(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysisService, improvementAdvisorService, () => mainWindow);
+const bridgeServer = new LocalBridgeServer_1.LocalBridgeServer(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysisService, () => mainWindow);
 function createWindow() {
     mainWindow = new electron_1.BrowserWindow({
         width: 1480,
@@ -281,15 +279,6 @@ function registerIpcHandlers() {
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.TESTS_GET_STEPS, (_, projectId, testId) => {
         return specAnalysisService.getTestSteps(projectId, testId);
-    });
-    electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_IMPROVE, (_, projectId) => {
-        return improvementAdvisorService.analyze(projectId);
-    });
-    electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_APPLY_FIX, (_, req) => {
-        return improvementAdvisorService.applyFix(req);
-    });
-    electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_REVERT_FIX, (_, applicationId) => {
-        return improvementAdvisorService.revertFix(applicationId);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.INTEL_GET_HEALTH, () => {
         return RunHealthService_1.runHealthService.snapshot();

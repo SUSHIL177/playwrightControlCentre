@@ -12,7 +12,7 @@ const pathSecurity_1 = require("../utils/pathSecurity");
 const SettingsService_1 = require("./SettingsService");
 /**
  * Framework & Code Quality Auditor — a full-framework review that runs on import
- * and on demand. Unlike the Test Advisor (which scores individual tests), the audit
+ * and on demand. Unlike per-test guidance, the audit
  * scores the FRAMEWORK: POM architecture, locator strategy, synchronization hygiene,
  * folder structure & naming, Playwright configuration and TypeScript strictness.
  *
