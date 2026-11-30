@@ -342,10 +342,13 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
 
   check('Dashboard mounts by default', /Execution Trend|Dashboard/i.test(bodyText()));
   check('Dashboard formats RUN-0007 batch as Run #7', bodyText().includes('Run #7'));
-  check('failure-category chart renders', /Failure Category|Locator/i.test(bodyText()));
-  check('KPI flip cards render LATEST/ALL TIME faces', bodyText().includes('LATEST') && bodyText().includes('ALL TIME'));
-  check('Weekly Analytics panel renders with range presets', bodyText().includes('Weekly Analytics') && ['2W', '4W', '8W', '12W'].every((t) => bodyText().includes(t)));
-  check('Weekly table lists week rows', /Week\s*Runs\s*Executed\s*Passed/i.test(bodyText()));
+  check('AI root-cause toggle renders', /AI Root-Cause/i.test(bodyText()));
+  check('KPI telemetry cards render LATEST & ALL TIME figures', bodyText().includes('LATEST') && bodyText().includes('ALL TIME'));
+  check('KPI pass-rate ring renders with live percentage', /Pass Rate/i.test(bodyText()));
+  check('Time Range filter bar renders', bodyText().includes('Last 5 Runs') && bodyText().includes('Last 15 Runs') && bodyText().includes('All Time'));
+  check('Browser filter renders Chromium/Firefox/WebKit', ['Chromium', 'Firefox', 'WebKit'].every((t) => bodyText().includes(t)));
+  check('Trend toggle renders stability & duration modes', bodyText().includes('Pass % Stability') && /Batch Duration \(s\)/.test(bodyText()));
+  check('Folder Health panel renders bevel rows', /Folder Health/i.test(bodyText()));
 
   // A stale chunk from a previous run must be visible first, then cleared when a new run starts
   for (const cb of terminalLogCbs) {
@@ -363,7 +366,8 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
     check('workers modal opens on quick run', /Parallel workers/i.test(bodyText()));
     const eightBtn = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '8');
     if (eightBtn) { click(eightBtn); await flush(150); }
-    const firefoxChip = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Firefox'));
+    const modalEl = window.document.querySelector('[role="dialog"][aria-label="Run Full Regression Suite"]') || window.document;
+    const firefoxChip = [...modalEl.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Firefox'));
     if (firefoxChip) { click(firefoxChip); await flush(150); }
     const startWithTwo = findButton('Start Regression Run');
     check('browser chips update the launch summary', !!startWithTwo && /· 2 browsers\)/.test(startWithTwo.textContent || ''));

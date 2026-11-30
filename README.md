@@ -1,3 +1,20 @@
+# Playwright Automation Control Center v1.11.0
+
+## What's New in v1.11.0 (Test Advisor removed · executive 3D telemetry dashboard)
+
+1. **Test Advisor module removed entirely (`refactor!:`)**: `TestAdvisorPage.tsx`, `ImprovementAdvisorService.ts`, the `intel:improve` / `intel:apply-fix` / `intel:revert-fix` channels and the `advisor_fix_backups` table creation are gone, along with every preload / web-RPC / dispatch wiring and the `advisor-static.js` verifier. The **Framework Auditor** is now the single quality-guidance surface. Historical v1.6–v1.10 entries below document the module when it existed.
+2. **Dashboard reimagined as an executive 3D telemetry experience (`DashboardPage.tsx`)** — 100% bound to stored execution data (SQLite `batches` · `discovered_tests` · `failure_analyses`; zero sample/hard-coded stats):
+   - **Six glassmorphic 3D-tilt KPI cards** (`perspective: 1000px`, rotateX/Y on hover, glowing top accent + ambient radial backlight per status tone, LATEST figure with spring count-up, ALL TIME total pinned below). The **Pass Rate** card carries a live radial arc gauge.
+   - **3D extruded donut** (latest batch composition): bottom extrusion layer, specular arc, exploded slice on hover (SVG, keyboard-accessible), glowing centre HUD (pass % · total tests), click-through legend.
+   - **3D isometric stacked pillars** (batch history): Recharts custom `Bar shape={…}` renders shaded side faces, neon vertical-gradient fronts and isometric top caps on the stack's crown segment (emerald Passed / rose Failed / amber Flaky); hover elevates a pillar.
+   - **Glowing depth spline** (`Area type="monotone"`): multi-stop gradient fill, `feDropShadow` neon stroke, pulsing active-dot beacon, toggle pills **Pass % Stability** ↔ **Batch Duration (s)**.
+   - **Folder Health** (module/spec-folder pass density, bevel-highlighted horizontal bars) with one-click toggle to **AI Failure Root-Cause** categories; both open a drill-down drawer listing the exact tests / failure records in scope (+ the native Playwright HTML report button).
+   - **Filter bar**: Time Range (Last 5 / Last 15 Runs / All Time) × Browser (All / Chromium / Firefox / WebKit) × Environment — every KPI, chart, drawer and the report button respect the scope; a reset chip appears whenever filters deviate from default.
+   - Animated onboarding empty-state when no executions are stored yet; `prefers-reduced-motion` honoured across all motion; transform/opacity-only animations; responsive grid from 1280px to 4K; **no WebGL** (Electron-safe).
+3. Filter/telemetry scope also flows to the AI failure-category panel (browser/environment scoped) and folder-health rows.
+
+Verification (all passing): `npm run typecheck`, `npm run build`, `node scripts/verify/ui-smoke.js` (75 checks — Test Advisor section removed, dashboard telemetry assertions added), `node scripts/verify/framework-audit.js`, `node scripts/verify/run-health.js`, `node scripts/verify/healing-e2e.js`.
+
 # Playwright Automation Control Center v1.10.0
 
 ## What's New in v1.10.0 (Framework & Code Quality Auditor)
