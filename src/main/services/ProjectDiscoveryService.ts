@@ -7,6 +7,7 @@ import { BrowserType, DiscoveredTest, FolderNode, ProjectConfig, SpecFileNode } 
 import { getDb } from '../database/db';
 import { normalizeWinPath } from '../utils/pathSecurity';
 import { isWebTenant, reposRoot } from '../platform/tenant';
+import { frameworkAuditService } from './FrameworkAuditService';
 
 const execFileAsync = promisify(execFile);
 
@@ -253,6 +254,13 @@ export class ProjectDiscoveryService {
     );
 
     await this.discoverTests(project);
+    // Framework & Code Quality Auditor — the audit runs immediately on import so it
+    // is ready when the user opens Framework Auditor. Best-effort: never blocks import.
+    try {
+      await frameworkAuditService.auditProject(project.id);
+    } catch (auditErr) {
+      console.error('[ControlCenter] Framework audit on import failed:', auditErr);
+    }
     return project;
   }
 
@@ -327,7 +335,8 @@ export class ProjectDiscoveryService {
 
             for (const testEntry of spec.tests || []) {
               const projectName = testEntry.projectName || 'default';
-              const uniqueKey = `${relativeToRoot}::${nextAncestors.join(' > ')}::${spec.title}`;
+              // Namespace by project so two imports of the same repo don't collide on the global id.
+              const uniqueKey = `${project.id}::${relativeToRoot}::${nextAncestors.join(' > ')}::${spec.title}`;
 
               if (!testsMap.has(uniqueKey)) {
                 const annotations = Array.isArray(testEntry.annotations) ? testEntry.annotations : [];
@@ -468,7 +477,7 @@ export class ProjectDiscoveryService {
             const tags = title.match(/@[a-zA-Z0-9_-]+/g) || [];
             const suitePath = suiteTitle ? [suiteTitle] : [];
             const fullTitle = suiteTitle ? `${suiteTitle} > ${title}` : title;
-            const uniqueKey = `${relativeToRoot}::${suiteTitle}::${title}`;
+            const uniqueKey = `${project.id}::${relativeToRoot}::${suiteTitle}::${title}`;
 
             results.push({
               id: Buffer.from(uniqueKey).toString('base64url'),

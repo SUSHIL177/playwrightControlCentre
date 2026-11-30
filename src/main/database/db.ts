@@ -314,6 +314,15 @@ function runMigrations(db: PersistentSqliteDB): void {
       reverted INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS framework_audits (
+      project_id TEXT PRIMARY KEY,
+      generated_at TEXT NOT NULL,
+      health_score INTEGER NOT NULL,
+      category_scores TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      findings TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS execution_batch_metrics (
       batch_id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,

@@ -2,8 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipcChannels';
 import {
   AppSettings,
+  ApplyAllAuditFixesResult,
+  ApplyAuditFixRequest,
+  ApplyAuditFixResult,
   ApplyFixRequest,
   BatchHealthSummary,
+  ExportAuditResult,
+  FrameworkAuditReport,
+  RollbackAuditFixResult,
   DefectClassification,
   ExecutionOptions,
   FailureCategory,
@@ -97,6 +103,18 @@ const controlCenterAPI = {
   applyAdvisorFix: (req: ApplyFixRequest) => ipcRenderer.invoke(IPC.INTEL_APPLY_FIX, req),
   revertAdvisorFix: (applicationId: string): Promise<{ ok: boolean; message: string }> =>
     ipcRenderer.invoke(IPC.INTEL_REVERT_FIX, applicationId),
+  runFrameworkAudit: (projectId: string): Promise<FrameworkAuditReport> =>
+    ipcRenderer.invoke(IPC.AUDIT_RUN, projectId),
+  getFrameworkAudit: (projectId: string): Promise<FrameworkAuditReport | null> =>
+    ipcRenderer.invoke(IPC.AUDIT_GET, projectId),
+  applyAuditFix: (req: ApplyAuditFixRequest): Promise<ApplyAuditFixResult> =>
+    ipcRenderer.invoke(IPC.AUDIT_APPLY_FIX, req),
+  applyAllAuditFixes: (projectId: string): Promise<ApplyAllAuditFixesResult> =>
+    ipcRenderer.invoke(IPC.AUDIT_APPLY_ALL, projectId),
+  rollbackAuditFix: (projectId: string, findingId: string): Promise<RollbackAuditFixResult> =>
+    ipcRenderer.invoke(IPC.AUDIT_ROLLBACK, projectId, findingId),
+  exportAuditReport: (projectId: string, format: 'md' | 'json'): Promise<ExportAuditResult> =>
+    ipcRenderer.invoke(IPC.AUDIT_EXPORT, projectId, format),
   getHealth: (): Promise<RunHealthSnapshot> => ipcRenderer.invoke(IPC.INTEL_GET_HEALTH),
   getBatchHealth: (projectId: string, batchId?: string): Promise<BatchHealthSummary | null> =>
     ipcRenderer.invoke(IPC.INTEL_GET_BATCH_HEALTH, projectId, batchId),

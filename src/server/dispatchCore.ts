@@ -12,6 +12,7 @@ import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
 import { ImprovementAdvisorService } from '../main/services/ImprovementAdvisorService';
+import { frameworkAuditService } from '../main/services/FrameworkAuditService';
 import { DesktopOnlyError } from '../main/platform/runtime';
 import { reposRoot, tenantContext } from '../main/platform/tenant';
 import { GitImportRequest } from '../shared/types';
@@ -34,6 +35,7 @@ export interface DispatchServices {
   artifacts: ArtifactCatalogService;
   specAnalysis: SpecAnalysisService;
   improvement: ImprovementAdvisorService;
+  audit: typeof frameworkAuditService;
 }
 
 /** Extract the RUN-… batch id out of an archived report path, if present. */
@@ -108,6 +110,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
           db.prepare('DELETE FROM execution_batches WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM discovered_tests WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM schedules WHERE project_id = ?').run(id);
+          db.prepare('DELETE FROM framework_audits WHERE project_id = ?').run(id);
           db.prepare('DELETE FROM projects WHERE id = ?').run(id);
         });
         deleteCascade(args[0]);
@@ -260,6 +263,37 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return services.improvement.applyFix(args[0]);
       case 'revertAdvisorFix':
         return services.improvement.revertFix(args[0]);
+      case 'runFrameworkAudit':
+        return services.audit.auditProject(args[0]);
+      case 'getFrameworkAudit':
+        return services.audit.getAudit(args[0]);
+      case 'applyAuditFix':
+        return services.audit.applyFix(args[0]);
+      case 'applyAllAuditFixes':
+        return services.audit.applyAllSafe(args[0]);
+      case 'rollbackAuditFix':
+        return services.audit.rollback(args[0], args[1]);
+      case 'exportAuditReport': {
+        const { content, suggestedName } = services.audit.buildAuditExport(args[0], args[1] === 'json' ? 'json' : 'md');
+        if (hooks.isWeb) {
+          // Browser download fallback: hand back content, renderer builds a Blob.
+          return { ok: true, content, fileName: suggestedName, browserDownload: true, message: 'Preparing browser download.' };
+        }
+        const { dialog } = await import('electron');
+        const format = args[1] === 'json' ? 'json' : 'md';
+        const opts = {
+          title: 'Export Framework Audit Report',
+          defaultPath: suggestedName,
+          filters: format === 'json'
+            ? [{ name: 'JSON', extensions: ['json'] }]
+            : [{ name: 'Markdown', extensions: ['md'] }],
+        };
+        const win = hooks.getMainWindow();
+        const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+        if (r.canceled || !r.filePath) return { ok: false, cancelled: true, message: 'Export cancelled.' };
+        fs.writeFileSync(r.filePath, content, 'utf-8');
+        return { ok: true, filePath: r.filePath, message: `Audit exported to ${r.filePath}` };
+      }
       case 'getHealth':
         return runHealthService.snapshot();
       case 'getBatchHealth':

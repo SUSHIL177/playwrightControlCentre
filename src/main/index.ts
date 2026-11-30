@@ -14,6 +14,7 @@ import { SettingsService } from './services/SettingsService';
 import { ArtifactCatalogService } from './services/ArtifactCatalogService';
 import { SpecAnalysisService } from './services/SpecAnalysisService';
 import { ImprovementAdvisorService } from './services/ImprovementAdvisorService';
+import { frameworkAuditService } from './services/FrameworkAuditService';
 import { runHealthService } from './services/RunHealthService';
 import { LocalBridgeServer } from './server/LocalBridgeServer';
 import { configureElectronUserData } from './platform/tenant';
@@ -341,6 +342,43 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.INTEL_GET_HEALTH, () => {
     return runHealthService.snapshot();
+  });
+
+  ipcMain.handle(IPC.AUDIT_RUN, (_, projectId: string) => {
+    return frameworkAuditService.auditProject(projectId);
+  });
+
+  ipcMain.handle(IPC.AUDIT_GET, (_, projectId: string) => {
+    return frameworkAuditService.getAudit(projectId);
+  });
+
+  ipcMain.handle(IPC.AUDIT_APPLY_FIX, (_, req: import('../shared/types').ApplyAuditFixRequest) => {
+    return frameworkAuditService.applyFix(req);
+  });
+
+  ipcMain.handle(IPC.AUDIT_APPLY_ALL, (_, projectId: string) => {
+    return frameworkAuditService.applyAllSafe(projectId);
+  });
+
+  ipcMain.handle(IPC.AUDIT_ROLLBACK, (_, projectId: string, findingId: string) => {
+    return frameworkAuditService.rollback(projectId, findingId);
+  });
+
+  ipcMain.handle(IPC.AUDIT_EXPORT, async (_, projectId: string, format: 'md' | 'json') => {
+    const { content, suggestedName } = frameworkAuditService.buildAuditExport(projectId, format);
+    const options = {
+      title: 'Export Framework Audit Report',
+      defaultPath: suggestedName,
+      filters: format === 'json'
+        ? [{ name: 'JSON', extensions: ['json'] }]
+        : [{ name: 'Markdown', extensions: ['md'] }],
+    };
+    const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) {
+      return { ok: false, cancelled: true, message: 'Export cancelled.' };
+    }
+    fs.writeFileSync(result.filePath, content, 'utf-8');
+    return { ok: true, filePath: result.filePath, message: `Audit exported to ${result.filePath}` };
   });
 
   ipcMain.handle(IPC.INTEL_GET_BATCH_HEALTH, (_, projectId: string, batchId?: string) => {

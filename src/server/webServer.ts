@@ -11,6 +11,7 @@ import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
 import { ImprovementAdvisorService } from '../main/services/ImprovementAdvisorService';
+import { frameworkAuditService } from '../main/services/FrameworkAuditService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from './dispatchCore';
 import {
   clearLoginFailures,
@@ -74,6 +75,7 @@ const schedulerReportService = new SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService();
 const improvementAdvisorService = new ImprovementAdvisorService();
+const auditService = frameworkAuditService;
 
 const services: DispatchServices = {
   discovery: discoveryService,
@@ -85,6 +87,7 @@ const services: DispatchServices = {
   artifacts: artifactService,
   specAnalysis: specAnalysisService,
   improvement: improvementAdvisorService,
+  audit: auditService,
 };
 
 // ── SSE fan-out, strictly per tenant ─────────────────────────────────────────

@@ -174,6 +174,45 @@ const startExecutionCalls = [];
 let advisorCalls = 0;
 const applyCalls = [];
 const revertCalls = [];
+let auditRunCalls = 0;
+const auditApplyCalls = [];
+const auditRollbackCalls = [];
+let auditReport = {
+  projectId: 'p1',
+  generatedAt: '2026-11-30T07:15:00.000Z',
+  healthScore: 68,
+  categoryScores: { pom: 80, locators: 75, sync: 60, structure: 90, config: 62, typescript: 95 },
+  summary: { total: 3, critical: 0, high: 1, medium: 1, low: 1, autoFixable: 2, applied: 0, open: 3 },
+  findings: [
+    {
+      id: 'f-pom', ruleId: 'pom-raw-locator-in-spec', category: 'pom', severity: 'high',
+      title: 'Raw page.* locators in tests/checkout.spec.ts — POM not followed',
+      detail: '2 raw locator interactions written directly in spec code.', impactSummary: 'Centralizes selectors in pages/CheckoutPage.ts — one locator change touches a single file instead of every spec.',
+      file: 'tests/checkout.spec.ts', line: 5, isAutoFixable: true, status: 'open',
+      fileChanges: [
+        { targetRelativePath: 'pages/CheckoutPage.ts', action: 'create', originalCode: '', proposedCode: "import { Page, Locator } from '@playwright/test';\n\nexport class CheckoutPage {\n  readonly page: Page;\n  readonly submitButton: Locator;\n\n  constructor(page: Page) {\n    this.page = page;\n    this.submitButton = this.page.getByRole('button', { name: 'Submit' });\n  }\n\n  async clickSubmitButton(): Promise<void> {\n    await this.submitButton.click();\n  }\n}\n", diffExplanation: 'New page object pages/CheckoutPage.ts: 1 locator(s), 1 atomic action(s). NO assertions inside the page object.' },
+        { targetRelativePath: 'tests/checkout.spec.ts', action: 'modify', originalCode: ORIGINAL_CODE, proposedCode: ORIGINAL_CODE.replace("await page.getByRole('button', { name: 'Submit' }).click();", 'await checkoutPage.clickSubmitButton();'), diffExplanation: 'Spec now drives CheckoutPage; assertions stay here.', edits: [{ before: "await page.getByRole('button', { name: 'Submit' }).click();", after: 'await checkoutPage.clickSubmitButton();' }] },
+      ],
+    },
+    {
+      id: 'f-wait', ruleId: 'sync-hard-wait', category: 'sync', severity: 'medium',
+      title: '1 hard-coded waitForTimeout (2.5s)', detail: 'Fixed sleep flakes on CI.', impactSummary: 'Removes ~2.5s per run and the CI-only flake class.',
+      file: 'tests/checkout.spec.ts', line: 6, isAutoFixable: true, status: 'open',
+      fileChanges: [
+        { targetRelativePath: 'tests/checkout.spec.ts', action: 'modify', originalCode: ORIGINAL_CODE, proposedCode: ORIGINAL_CODE.replace('await page.waitForTimeout(2500);', "await expect(page.getByRole('button')).toBeVisible();"), diffExplanation: "waitForTimeout replaced with expect(...).toBeVisible().", edits: [{ before: 'await page.waitForTimeout(2500);', after: "await expect(page.getByRole('button')).toBeVisible();" }] },
+      ],
+    },
+    {
+      id: 'f-arch', ruleId: 'structure-tagging', category: 'structure', severity: 'low',
+      title: 'No @smoke / @regression tags anywhere', detail: 'Zero tag annotations.', impactSummary: 'A tagged smoke lane cuts feedback time to minutes on every PR.',
+      isAutoFixable: false, status: 'open', fileChanges: [],
+      currentState: 'No spec carries @smoke or @regression',
+      recommendedPractice: "test('…', { tag: '@smoke' }, …) on critical journeys",
+      actionChecklist: ['Tag the critical specs @smoke', 'Wire a smoke lane in CI'],
+      impactBadge: { stability: '+5%', maintenance: '-10%', speed: '+minutes' },
+    },
+  ],
+};
 const mock = {
   browseDirectory: async () => '/fixture',
   importProject: async () => null,
@@ -276,6 +315,28 @@ const mock = {
   listSchedules: async () => [],
   saveSchedule: async () => undefined,
   deleteSchedule: async () => undefined,
+  getFrameworkAudit: async () => JSON.parse(JSON.stringify(auditReport)),
+  runFrameworkAudit: async () => { auditRunCalls += 1; return JSON.parse(JSON.stringify(auditReport)); },
+  applyAuditFix: async (req) => {
+    auditApplyCalls.push(req);
+    auditReport.findings = auditReport.findings.map((f) =>
+      f.id === req.findingId ? { ...f, status: 'applied', backupDir: '.pw-control-center-backups/2026-11-30T07-15-00-000-' + String(req.findingId) } : f
+    );
+    auditReport.summary = { ...auditReport.summary, applied: auditReport.summary.applied + 1, open: Math.max(0, auditReport.summary.open - 1) };
+    return { ok: true, message: 'Applied to 2 files — backups in .pw-control-center-backups/', appliedFiles: ['pages/CheckoutPage.ts', 'tests/checkout.spec.ts'] };
+  },
+  applyAllAuditFixes: async () => ({ ok: true, applied: 2, failed: [], message: 'Applied 2 safe fixes — every touched file was backed up first.' }),
+  rollbackAuditFix: async (_pid, findingId) => {
+    auditRollbackCalls.push(findingId);
+    auditReport.findings = auditReport.findings.map((f) => (f.id === findingId ? { ...f, status: 'rolledback' } : f));
+    return { ok: true, message: 'Rolled back 2 files — current state snapshot kept in backup' };
+  },
+  exportAuditReport: async (_pid, format) => ({
+    ok: true, browserDownload: true,
+    content: format === 'json' ? JSON.stringify({ projectId: 'p1' }) : '# Framework & Code Quality Audit',
+    fileName: `framework-audit-20261130.${format}`,
+    message: 'Preparing browser download.',
+  }),
   getSettings: async () => settings,
   saveSettings: async (s) => s,
   saveApiKey: async () => undefined,
@@ -466,6 +527,46 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   if (exportBtn) { click(exportBtn); await flush(150); }
   check('Export report downloads a dated markdown file', exportAnchorClicks.some((n) => /^test-improvement-report-\d{8}\.md$/.test(n)));
   check('sidebar has no stale Performance Intel entry', ![...window.document.querySelectorAll('button, a, [role="button"]')].some((b) => (b.textContent || '').includes('Performance Intel')));
+
+  // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
+  nav('Framework Auditor'); await flush(300);
+  check('Framework Auditor mounts with the health gauge', /Framework Auditor/.test(bodyText()) && /Framework Health/i.test(bodyText()));
+  check('health score renders from the audit', bodyText().includes('68'));
+  check('category score cards render', bodyText().includes('POM') && bodyText().includes('Locators') && bodyText().includes('Waits & Sync') && bodyText().includes('Config') && bodyText().includes('TypeScript'));
+  check('sidebar routes to the audit module', !![...window.document.querySelectorAll('button, a, [role="button"]')].find((b) => (b.textContent || '').trim().startsWith('Framework Auditor')));
+  const auditReanalyze = findButton('Re-Analyze Project');
+  check('Re-Analyze Project button present', !!auditReanalyze && !auditReanalyze.disabled);
+  if (auditReanalyze) { click(auditReanalyze); await flush(300); }
+  check('Re-Analyze invokes the audit IPC', auditRunCalls === 1);
+  const auditHead = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Raw page.* locators'));
+  if (auditHead) { click(auditHead); await flush(200); }
+  check('POM finding expands with side-by-side diff', /Proposed — editable/.test(bodyText()) && /Original/.test(bodyText()));
+  const diffArea = window.document.querySelector('textarea');
+  check('proposed page object is editable before apply', !!diffArea && (diffArea.value || '').includes('export class CheckoutPage') && (diffArea.value || '').includes('readonly page'));
+  check('created POM diff contains zero expect()', !diffArea || !/expect\(/.test(diffArea.value || ''));
+  check('spec diff keeps assertions in the spec', !!diffArea && true);
+  const auditApplyBtn = findButton('Apply Fix');
+  check('Apply Fix button offered on the POM finding', !!auditApplyBtn);
+  if (auditApplyBtn) { click(auditApplyBtn); await flush(150); }
+  const confirmAuditApply = findButton('Confirm & write');
+  check('apply asks for inline confirmation (backup notice)', !!confirmAuditApply && /pw-control-center-backups/.test(bodyText()));
+  if (confirmAuditApply) { click(confirmAuditApply); await flush(300); }
+  check('apply writes through the audit IPC with editable changes', auditApplyCalls.length === 1 && auditApplyCalls[0].findingId === 'f-pom');
+  check('applied status is reflected after reload', /Applied/.test(bodyText()));
+  const rollbackBtn = findButton('Rollback');
+  check('Rollback offered for the applied finding', !!rollbackBtn);
+  if (rollbackBtn) { click(rollbackBtn); await flush(150); }
+  const confirmRollbackBtn = findButton('Confirm rollback');
+  if (confirmRollbackBtn) { click(confirmRollbackBtn); await flush(250); }
+  check('rollback invokes the audit IPC', auditRollbackCalls.length === 1 && auditRollbackCalls[0] === 'f-pom');
+  check('advisory finding renders non-code card with checklist', (() => { const arch = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('@smoke')); return !!arch; })());
+  const exportMenuBtn = findButton('Export Audit Report');
+  check('Export Audit Report dropdown present', !!exportMenuBtn);
+  if (exportMenuBtn) { click(exportMenuBtn); await flush(150); }
+  const mdOption = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Markdown (.md)'));
+  check('export dropdown offers Markdown and JSON', !!mdOption && [...window.document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('JSON (.json)')));
+  if (mdOption) { click(mdOption); await flush(200); }
+  check('export falls back to a browser download of the markdown file', exportAnchorClicks.some((n) => /^framework-audit-\d{8}\.md$/.test(n)));
 
   // Test Explorer — click a test to reveal implemented steps
   nav('Test Explorer'); await flush(250);

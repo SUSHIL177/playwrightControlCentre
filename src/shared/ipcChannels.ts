@@ -53,6 +53,12 @@ export const IPC = {
   INTEL_REVERT_FIX: 'intel:revert-fix',
   INTEL_GET_HEALTH: 'intel:get-health',
   INTEL_GET_BATCH_HEALTH: 'intel:get-batch-health',
+  AUDIT_RUN: 'audit:run',
+  AUDIT_GET: 'audit:get',
+  AUDIT_APPLY_FIX: 'audit:apply-fix',
+  AUDIT_APPLY_ALL: 'audit:apply-all-safe',
+  AUDIT_ROLLBACK: 'audit:rollback',
+  AUDIT_EXPORT: 'audit:export',
   INTEL_DUPLICATES: 'intel:duplicates',
   INTEL_AI_SUMMARY: 'intel:ai-summary',
 

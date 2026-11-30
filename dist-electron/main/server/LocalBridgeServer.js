@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LocalBridgeServer = void 0;
 const http_1 = __importDefault(require("http"));
+const FrameworkAuditService_1 = require("../services/FrameworkAuditService");
 const dispatchCore_1 = require("../../server/dispatchCore");
 /**
  * Desktop bridge for the no-Electron fallback: serves the same RPC surface over HTTP
@@ -47,6 +48,7 @@ class LocalBridgeServer {
             artifacts: artifactService,
             specAnalysis,
             improvement,
+            audit: FrameworkAuditService_1.frameworkAuditService,
         };
         const hooks = {
             emitEvent: (channel, payload) => this.broadcast(channel, payload),

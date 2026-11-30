@@ -12,6 +12,7 @@ const crypto_1 = require("crypto");
 const db_1 = require("../database/db");
 const pathSecurity_1 = require("../utils/pathSecurity");
 const tenant_1 = require("../platform/tenant");
+const FrameworkAuditService_1 = require("./FrameworkAuditService");
 const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
 function scrubSecret(text, secret) {
     if (!secret)
@@ -223,6 +224,14 @@ class ProjectDiscoveryService {
         last_scanned_at=excluded.last_scanned_at
     `).run(project.id, project.name, project.rootPath, project.configPath, project.testDir, project.playwrightVersion, project.nodeVersion, JSON.stringify(project.browsersInstalled), JSON.stringify(project.projectsConfigured), JSON.stringify(project.reporters), JSON.stringify(project.npmScripts), project.hasTsConfig ? 1 : 0, project.validationStatus, JSON.stringify(project.validationMessages), project.createdAt, project.lastScannedAt);
         await this.discoverTests(project);
+        // Framework & Code Quality Auditor — the audit runs immediately on import so it
+        // is ready when the user opens Framework Auditor. Best-effort: never blocks import.
+        try {
+            await FrameworkAuditService_1.frameworkAuditService.auditProject(project.id);
+        }
+        catch (auditErr) {
+            console.error('[ControlCenter] Framework audit on import failed:', auditErr);
+        }
         return project;
     }
     /**
@@ -287,7 +296,8 @@ class ProjectDiscoveryService {
                         const allTags = Array.from(new Set([...specTags, ...inlineTags]));
                         for (const testEntry of spec.tests || []) {
                             const projectName = testEntry.projectName || 'default';
-                            const uniqueKey = `${relativeToRoot}::${nextAncestors.join(' > ')}::${spec.title}`;
+                            // Namespace by project so two imports of the same repo don't collide on the global id.
+                            const uniqueKey = `${project.id}::${relativeToRoot}::${nextAncestors.join(' > ')}::${spec.title}`;
                             if (!testsMap.has(uniqueKey)) {
                                 const annotations = Array.isArray(testEntry.annotations) ? testEntry.annotations : [];
                                 testsMap.set(uniqueKey, {
@@ -395,7 +405,7 @@ class ProjectDiscoveryService {
                         const tags = title.match(/@[a-zA-Z0-9_-]+/g) || [];
                         const suitePath = suiteTitle ? [suiteTitle] : [];
                         const fullTitle = suiteTitle ? `${suiteTitle} > ${title}` : title;
-                        const uniqueKey = `${relativeToRoot}::${suiteTitle}::${title}`;
+                        const uniqueKey = `${project.id}::${relativeToRoot}::${suiteTitle}::${title}`;
                         results.push({
                             id: Buffer.from(uniqueKey).toString('base64url'),
                             projectId: project.id,
