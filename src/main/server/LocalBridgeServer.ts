@@ -8,7 +8,6 @@ import { SchedulerAndReportService } from '../services/SchedulerAndReportService
 import { SettingsService } from '../services/SettingsService';
 import { ArtifactCatalogService } from '../services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../services/SpecAnalysisService';
-import { ImprovementAdvisorService } from '../services/ImprovementAdvisorService';
 import { frameworkAuditService } from '../services/FrameworkAuditService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from '../../server/dispatchCore';
 
@@ -32,7 +31,6 @@ export class LocalBridgeServer {
     private settingsService: SettingsService,
     private artifactService: ArtifactCatalogService,
     private specAnalysis: SpecAnalysisService,
-    private improvement: ImprovementAdvisorService,
     private getMainWindow: () => BrowserWindow | null
   ) {
     const services: DispatchServices = {
@@ -44,7 +42,6 @@ export class LocalBridgeServer {
       settings: settingsService,
       artifacts: artifactService,
       specAnalysis,
-      improvement,
       audit: frameworkAuditService,
     };
     const hooks: DispatchHooks = {

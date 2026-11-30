@@ -10,7 +10,6 @@ import { SchedulerAndReportService } from '../main/services/SchedulerAndReportSe
 import { SettingsService } from '../main/services/SettingsService';
 import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
-import { ImprovementAdvisorService } from '../main/services/ImprovementAdvisorService';
 import { frameworkAuditService } from '../main/services/FrameworkAuditService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from './dispatchCore';
 import {
@@ -74,7 +73,6 @@ const analyticsService = new AnalyticsIntelligenceService();
 const schedulerReportService = new SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService();
-const improvementAdvisorService = new ImprovementAdvisorService();
 const auditService = frameworkAuditService;
 
 const services: DispatchServices = {
@@ -86,7 +84,6 @@ const services: DispatchServices = {
   settings: settingsService,
   artifacts: artifactService,
   specAnalysis: specAnalysisService,
-  improvement: improvementAdvisorService,
   audit: auditService,
 };
 

@@ -14,7 +14,6 @@ const SchedulerAndReportService_1 = require("../main/services/SchedulerAndReport
 const SettingsService_1 = require("../main/services/SettingsService");
 const ArtifactCatalogService_1 = require("../main/services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("../main/services/SpecAnalysisService");
-const ImprovementAdvisorService_1 = require("../main/services/ImprovementAdvisorService");
 const FrameworkAuditService_1 = require("../main/services/FrameworkAuditService");
 const dispatchCore_1 = require("./dispatchCore");
 const auth_1 = require("./auth");
@@ -59,7 +58,6 @@ const analyticsService = new AnalyticsIntelligenceService_1.AnalyticsIntelligenc
 const schedulerReportService = new SchedulerAndReportService_1.SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService_1.ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService_1.SpecAnalysisService();
-const improvementAdvisorService = new ImprovementAdvisorService_1.ImprovementAdvisorService();
 const auditService = FrameworkAuditService_1.frameworkAuditService;
 const services = {
     discovery: discoveryService,
@@ -70,7 +68,6 @@ const services = {
     settings: settingsService,
     artifacts: artifactService,
     specAnalysis: specAnalysisService,
-    improvement: improvementAdvisorService,
     audit: auditService,
 };
 // ── SSE fan-out, strictly per tenant ─────────────────────────────────────────

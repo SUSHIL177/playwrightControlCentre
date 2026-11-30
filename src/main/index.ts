@@ -13,7 +13,6 @@ import { SchedulerAndReportService } from './services/SchedulerAndReportService'
 import { SettingsService } from './services/SettingsService';
 import { ArtifactCatalogService } from './services/ArtifactCatalogService';
 import { SpecAnalysisService } from './services/SpecAnalysisService';
-import { ImprovementAdvisorService } from './services/ImprovementAdvisorService';
 import { frameworkAuditService } from './services/FrameworkAuditService';
 import { runHealthService } from './services/RunHealthService';
 import { LocalBridgeServer } from './server/LocalBridgeServer';
@@ -34,7 +33,6 @@ const analyticsService = new AnalyticsIntelligenceService();
 const schedulerReportService = new SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService();
-const improvementAdvisorService = new ImprovementAdvisorService();
 const bridgeServer = new LocalBridgeServer(
   discoveryService,
   executionService,
@@ -44,7 +42,6 @@ const bridgeServer = new LocalBridgeServer(
   settingsService,
   artifactService,
   specAnalysisService,
-  improvementAdvisorService,
   () => mainWindow
 );
 
@@ -326,18 +323,6 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.TESTS_GET_STEPS, (_, projectId: string, testId: string) => {
     return specAnalysisService.getTestSteps(projectId, testId);
-  });
-
-  ipcMain.handle(IPC.INTEL_IMPROVE, (_, projectId: string) => {
-    return improvementAdvisorService.analyze(projectId);
-  });
-
-  ipcMain.handle(IPC.INTEL_APPLY_FIX, (_, req: import('../shared/types').ApplyFixRequest) => {
-    return improvementAdvisorService.applyFix(req);
-  });
-
-  ipcMain.handle(IPC.INTEL_REVERT_FIX, (_, applicationId: string) => {
-    return improvementAdvisorService.revertFix(applicationId);
   });
 
   ipcMain.handle(IPC.INTEL_GET_HEALTH, () => {

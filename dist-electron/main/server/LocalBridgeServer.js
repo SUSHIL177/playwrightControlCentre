@@ -22,12 +22,11 @@ class LocalBridgeServer {
     settingsService;
     artifactService;
     specAnalysis;
-    improvement;
     getMainWindow;
     server = null;
     sseClients = new Set();
     dispatch;
-    constructor(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysis, improvement, getMainWindow) {
+    constructor(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysis, getMainWindow) {
         this.discoveryService = discoveryService;
         this.executionService = executionService;
         this.failureService = failureService;
@@ -36,7 +35,6 @@ class LocalBridgeServer {
         this.settingsService = settingsService;
         this.artifactService = artifactService;
         this.specAnalysis = specAnalysis;
-        this.improvement = improvement;
         this.getMainWindow = getMainWindow;
         const services = {
             discovery: discoveryService,
@@ -47,7 +45,6 @@ class LocalBridgeServer {
             settings: settingsService,
             artifacts: artifactService,
             specAnalysis,
-            improvement,
             audit: FrameworkAuditService_1.frameworkAuditService,
         };
         const hooks = {

@@ -1,7 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.extractTestBlock = extractTestBlock;
-exports.extractTestBlocks = extractTestBlocks;
 function readStringLiteral(text, quoteIndex) {
     const quote = text[quoteIndex];
     let value = '';
@@ -133,24 +132,6 @@ function findTestBlock(source, wanted, offsets) {
         return extractionFromMatch(source, match, offsets);
     }
     return null;
-}
-/**
- * Enumerate EVERY test block in a spec file — the advisor's import-time analysis is built
- * on this (no discovery run, no execution history). Blocks that cannot be isolated are
- * returned with `found: false` and a `reason`.
- */
-function extractTestBlocks(source) {
-    const offsets = lineStartOffsets(source);
-    const blocks = [];
-    let match;
-    TEST_CALL.lastIndex = 0;
-    while ((match = TEST_CALL.exec(source)) !== null) {
-        const quoteIndex = match.index + match[0].length - 1;
-        const str = readStringLiteral(source, quoteIndex);
-        const title = str?.value ?? '';
-        blocks.push({ ...extractionFromMatch(source, match, offsets), title });
-    }
-    return blocks;
 }
 const cleanLine = (raw) => raw
     .trim()

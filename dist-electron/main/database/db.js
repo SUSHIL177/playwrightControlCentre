@@ -314,19 +314,6 @@ function runMigrations(db) {
       value TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS advisor_fix_backups (
-      id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      relative_path TEXT NOT NULL,
-      file_path TEXT NOT NULL,
-      issue_id TEXT NOT NULL,
-      test_title TEXT NOT NULL,
-      original TEXT NOT NULL,
-      applied TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      reverted INTEGER NOT NULL DEFAULT 0
-    );
-
     CREATE TABLE IF NOT EXISTS framework_audits (
       project_id TEXT PRIMARY KEY,
       generated_at TEXT NOT NULL,

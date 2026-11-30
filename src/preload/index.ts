@@ -5,7 +5,6 @@ import {
   ApplyAllAuditFixesResult,
   ApplyAuditFixRequest,
   ApplyAuditFixResult,
-  ApplyFixRequest,
   BatchHealthSummary,
   ExportAuditResult,
   FrameworkAuditReport,
@@ -99,10 +98,6 @@ const controlCenterAPI = {
   getFlakyTests: (projectId: string, minRuns?: number) => ipcRenderer.invoke(IPC.INTEL_FLAKY_TESTS, projectId, minRuns),
   getTestSteps: (projectId: string, testId: string) => ipcRenderer.invoke(IPC.TESTS_GET_STEPS, projectId, testId),
   getCrossBrowserMatrix: (projectId: string) => ipcRenderer.invoke(IPC.INTEL_CROSS_BROWSER, projectId),
-  getImprovementAdvisor: (projectId: string) => ipcRenderer.invoke(IPC.INTEL_IMPROVE, projectId),
-  applyAdvisorFix: (req: ApplyFixRequest) => ipcRenderer.invoke(IPC.INTEL_APPLY_FIX, req),
-  revertAdvisorFix: (applicationId: string): Promise<{ ok: boolean; message: string }> =>
-    ipcRenderer.invoke(IPC.INTEL_REVERT_FIX, applicationId),
   runFrameworkAudit: (projectId: string): Promise<FrameworkAuditReport> =>
     ipcRenderer.invoke(IPC.AUDIT_RUN, projectId),
   getFrameworkAudit: (projectId: string): Promise<FrameworkAuditReport | null> =>
