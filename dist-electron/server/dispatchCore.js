@@ -166,7 +166,7 @@ function createDispatch(services, hooks) {
                 return true;
             }
             case 'openReportInBrowser': {
-                if (hooks.isWeb) {
+                if (hooks.isWeb || hooks.serveReports) {
                     const batchId = batchIdFromReportPath(args[0]);
                     if (!batchId)
                         throw new Error('Could not resolve the batch id from the report path.');
@@ -179,7 +179,7 @@ function createDispatch(services, hooks) {
                 return true;
             }
             case 'startReportHosting': {
-                if (hooks.isWeb) {
+                if (hooks.isWeb || hooks.serveReports) {
                     // The authenticated /reports route IS the hosting mechanism — no extra port.
                     const batchId = batchIdFromReportPath(args[0]);
                     if (!batchId)

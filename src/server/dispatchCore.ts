@@ -23,6 +23,12 @@ export interface DispatchHooks {
   getMainWindow: () => BrowserWindow | null;
   /** True when serving the hosted (multi-user) web instance. */
   isWeb: boolean;
+  /**
+   * True when the caller is a browser tab rather than the desktop renderer (the local bridge on
+   * :17890 is the desktop's own dispatcher, but its clients are remote browsers). Report actions
+   * then answer with the /reports URL the browser should open instead of touching the OS.
+   */
+  serveReports?: boolean;
 }
 
 export interface DispatchServices {
@@ -195,7 +201,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return true;
       }
       case 'openReportInBrowser': {
-        if (hooks.isWeb) {
+        if (hooks.isWeb || hooks.serveReports) {
           const batchId = batchIdFromReportPath(args[0]);
           if (!batchId) throw new Error('Could not resolve the batch id from the report path.');
           const row = getDb().prepare('SELECT id FROM execution_batches WHERE id = ?').get(batchId);
@@ -206,7 +212,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return true;
       }
       case 'startReportHosting': {
-        if (hooks.isWeb) {
+        if (hooks.isWeb || hooks.serveReports) {
           // The authenticated /reports route IS the hosting mechanism — no extra port.
           const batchId = batchIdFromReportPath(args[0]);
           if (!batchId) throw new Error('Could not resolve the batch id from the report path.');

@@ -9,6 +9,10 @@ if (!window.pwControlCenter) {
   // works from home, mobile or another office without touching the network config.
   // Electron (file://) falls back to the loopback bridge.
   const BRIDGE_URL = window.location.protocol.startsWith('http') ? window.location.origin : 'http://127.0.0.1:17890';
+  // Tell the UI it is running in a real browser. The protocol alone cannot be trusted: the
+  // Electron window loads http://localhost:5173 in dev, but its shell is still the preload IPC
+  // bridge (archived reports belong to the OS default browser there, not to a URL).
+  window.__PACC_BROWSER_SHELL__ = true;
   const rpc = async (method: string, ...args: any[]) => {
     const resp = await fetch(`${BRIDGE_URL}/api/rpc`, {
       method: 'POST',
