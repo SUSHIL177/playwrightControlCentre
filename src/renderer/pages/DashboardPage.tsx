@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { DiscoveredTest, ExecutionBatch, FailureAnalysisRecord, ProjectConfig, BrowserType, TestStatus } from '@shared/types';
 import { batchAxisLabel, batchFullLabel, batchShortLabel } from '../utils/batchFormat';
+import { openArchivedReport } from '../reportLinks';
 import { formatMinutes, toMinutes } from '@shared/format';
 import { WorkersModal } from '../components/WorkersModal';
 
@@ -207,6 +208,8 @@ interface DrawerModel {
   tests?: DiscoveredTest[];
   statsStrip?: string;
   reportPath?: string;
+  /** Batch id backing reportPath — the browser shells open /reports/<id>/index.html. */
+  reportBatchId?: string;
 }
 
 const DRAWER_TONE: Record<DrawerTone, { dot: string; chip: string; icon: string }> = {
@@ -482,17 +485,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   // ── Drawer openers ────────────────────────────────────────────────────────
   const reportPath = latest?.htmlReportPath;
-  const openReport = async (_path?: string, batchId?: string) => {
-    if (!batchId) return;
+  const reportBatchId = latest?.id;
+  /**
+   * One entry point for every report link. `openArchivedReport` picks the correct transport per
+   * shell — a backend `/reports/<id>/index.html` URL in browsers, the OS default browser through
+   * IPC on the desktop — instead of guessing from window.location.protocol, which made the
+   * Electron dev window (served by Vite) open the Control Center itself.
+   */
+  const openReport = async (path?: string, batchId?: string) => {
     setReportError(null);
     try {
-      if (window.location.protocol.startsWith('http')) {
-        window.open(`${window.location.origin}/reports/${batchId}/index.html`, '_blank', 'noopener');
-        return;
-      }
-      const target = _path || latest?.htmlReportPath;
-      if (!target) return;
-      await window.pwControlCenter.openReportInBrowser(target);
+      await openArchivedReport({
+        batchId: batchId || undefined,
+        htmlReportPath: path || latest?.htmlReportPath,
+      });
     } catch (e: any) {
       setReportError(e?.message || 'HTML report not found for this batch.');
     }
@@ -515,6 +521,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       tests: list,
       statsStrip: `${compositionTitle.replace(' Composition', '')} — ${scopePassed} passed · ${scopeFailed} failed · ${scopeFlaky} flaky · ${scopeSkipped} skipped`,
       reportPath,
+      reportBatchId,
     });
   };
 
@@ -527,6 +534,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       mode: 'tests',
       tests: list,
       reportPath,
+      reportBatchId,
     });
   };
 
@@ -1129,8 +1137,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
             <div className="p-3.5 border-t border-pw-border space-y-1.5">
               <button
-                onClick={() => openReport(drawer.reportPath)}
-                disabled={!drawer.reportPath}
+                onClick={() => openReport(drawer.reportPath, drawer.reportBatchId)}
+                disabled={!drawer.reportPath && !drawer.reportBatchId}
                 title={drawer.reportPath ? 'Open the native Playwright HTML report for the latest batch in scope' : 'No HTML report stored for the latest batch'}
                 className="w-full px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold flex items-center justify-center gap-2 transition-colors"
               >

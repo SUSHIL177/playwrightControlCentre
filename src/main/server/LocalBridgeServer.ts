@@ -95,6 +95,9 @@ export class LocalBridgeServer {
       emitEvent: (channel, payload) => this.broadcast(channel, payload),
       getMainWindow: this.getMainWindow,
       isWeb: false,
+      // Clients of this bridge are browsers: archived reports are handed back as a /reports URL
+      // (served by serveReport below) instead of being opened on the desktop machine.
+      serveReports: true,
     };
     this.dispatch = createDispatch(services, hooks);
   }

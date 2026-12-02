@@ -15,6 +15,7 @@ import { BrowserType } from '@shared/types';
 import { ExecutionBatch } from '@shared/types';
 import { DESKTOP_CAPS, fetchCapabilities, type WebCapabilities } from '../webMode';
 import { batchFullLabel, batchShortLabel, statusAppearance } from '../utils/batchFormat';
+import { isBrowserShell, openArchivedReport, reportUrlFor } from '../reportLinks';
 import { formatMinutes } from '@shared/format';
 import { WorkersModal } from '../components/WorkersModal';
 
@@ -199,11 +200,8 @@ export const ReportsCenterPage: React.FC<{
                     <button
                       onClick={() =>
                         withBatchAction(b.id, async () => {
-                          if (window.location.protocol.startsWith('http')) {
-                            window.open(`${window.location.origin}/reports/${b.id}/index.html`, '_blank', 'noopener');
-                            return;
-                          }
-                          await window.pwControlCenter.openReportInBrowser(b.htmlReportPath);
+                          // Browser shells → backend /reports/<id>/index.html; desktop → OS browser via IPC.
+                          await openArchivedReport({ batchId: b.id, htmlReportPath: b.htmlReportPath });
                         })
                       }
                       disabled={busyId === b.id}
@@ -216,18 +214,28 @@ export const ReportsCenterPage: React.FC<{
                     <button
                       onClick={() =>
                         withBatchAction(b.id, async () => {
+                          // A browser can reach the archived report through the backend's own
+                          // /reports route — no LAN side-port and no client-side route guessing.
+                          if (isBrowserShell()) {
+                            setHostedUrl(reportUrlFor(b.id));
+                            await openArchivedReport({ batchId: b.id, htmlReportPath: b.htmlReportPath });
+                            return;
+                          }
                           const url = await window.pwControlCenter.startReportHosting(b.htmlReportPath);
                           setHostedUrl(url);
-                          if (caps.webMode && typeof url === 'string' && url.startsWith('/')) window.open(url, '_blank', 'noopener');
                         })
                       }
                       disabled={busyId === b.id}
-                      title={caps.webMode ? 'Open the archived report' : 'Host this report on your LAN (port 9323)'}
+                      title={
+                        isBrowserShell()
+                          ? 'Open the archived report in a new tab'
+                          : 'Host this report on your LAN (port 9323)'
+                      }
                       className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-100 text-[11px] font-medium"
                     >
                       <Share2 className="w-3 h-3" /> Share
                     </button>
-                    {!caps.webMode && (
+                    {!caps.webMode && !isBrowserShell() && (
                       <button
                         onClick={() =>
                           withBatchAction(b.id, async () => {

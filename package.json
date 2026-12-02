@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "verify:healing": "npm run build && node scripts/verify/healing-e2e.js",
     "verify:ui": "node scripts/verify/ui-smoke.js",
+    "verify:reports": "npm run build && node scripts/verify/report-links.js",
     "verify:audit": "npm run build && node scripts/verify/framework-audit.js",
     "start:web": "node dist-electron/server/webServer.js",
     "build:web": "tsc && tsc -p tsconfig.electron.json && vite build",
