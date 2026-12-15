@@ -100,6 +100,10 @@ export const IPC = {
   AGENT_RUN_WORKFLOW: 'agent:run-workflow',
   AGENT_APPROVE: 'agent:approve',
   AGENT_REJECT: 'agent:reject',
+  /** Copy a generated healer PDF or PDF+HTML ZIP to a user-selected download location. */
+  AGENT_HEALING_DOWNLOAD: 'agent:healing-download',
+  /** Open the latest execution HTML report associated with the healer result. */
+  AGENT_HEALING_OPEN_HTML: 'agent:healing-open-html',
   AGENT_PROGRESS_EVENT: 'agent:progress-event',
 
   // Public HTTPS tunnel (Cloudflare quick tunnel / ngrok) for the 17890 bridge.

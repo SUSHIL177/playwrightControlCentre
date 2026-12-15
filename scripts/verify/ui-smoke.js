@@ -262,6 +262,9 @@ const agentGlobalAi = {
 /** role → { provider?, model?, endpoint? } — only roles the user overrode appear here. */
 const agentOverrides = {};
 const agentOverrideCalls = [];
+const agentRunCalls = [];
+const healingDownloadCalls = [];
+const healingHtmlOpenCalls = [];
 const agentConfigPayload = () => ({
   globalAi: { ...agentGlobalAi },
   configs: Object.fromEntries(
@@ -458,10 +461,45 @@ const mock = {
     agentOverrideCalls.push({ role, override: { ...override } });
     return agentConfigPayload();
   },
-  runAgent: async (req) => ({ runId: 'AGENT-TEST-0001', projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: { summary: 'offline' } }] }),
+  runAgent: async (req) => {
+    agentRunCalls.push(req);
+    const healerOutput = req.role === 'healer' ? {
+      batchId: 'RUN-0007',
+      overallVerdict: 'mixed',
+      summary: 'One automation patch passed validation; a payment service defect needs product follow-up.',
+      confidence: 0.92,
+      cases: [
+        {
+          testTitle: 'checkout flow', specFile: 'tests/checkout.spec.ts', classification: 'automation_script_issue',
+          rootCause: 'The checkout action used an ambiguous locator.', applicationDefectDetails: null,
+          targetFile: 'tests/checkout.spec.ts', originalSnippet: "page.getByText('Checkout')", replacementSnippet: "page.getByRole('button', { name: 'Checkout' }).first()",
+          explanation: 'Scoped the action to the checkout button.', codeUpdatedInProject: true, validationStatus: 'PASSED', validationDurationMs: 1870,
+        },
+        {
+          testTitle: 'payment service outage', specFile: 'tests/payment.spec.ts', classification: 'application_defect',
+          rootCause: 'The application returned HTTP 503.', applicationDefectDetails: 'Checkout API returned 503; product behavior requires investigation.',
+          targetFile: '', originalSnippet: '', replacementSnippet: '', explanation: 'No test code was modified.', codeUpdatedInProject: false, validationStatus: 'NOT_RUN',
+        },
+      ],
+      reportArtifacts: {
+        agentRunId: 'AGENT-HEALER-0003', batchId: 'RUN-0007', pdfFileName: 'healing-analysis-RUN-0007.pdf',
+        bundleFileName: 'healing-bundle-RUN-0007.zip', htmlReportAvailable: true, generatedAt: new Date().toISOString(),
+      },
+    } : null;
+    return {
+      runId: req.role === 'healer' ? 'AGENT-HEALER-0003' : 'AGENT-TEST-0001',
+      projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input,
+      steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: healerOutput || { summary: 'offline' } }],
+    };
+  },
   runAgentWorkflow: async (req) => ({ runId: 'AGENT-TEST-0002', projectId: req.projectId, kind: 'chain', roles: req.roles, status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: req.roles.map((role, index) => ({ index, role, title: `${role} agent`, status: 'done', summary: `${role} done`, confidence: 0.5 })) }),
   approveAgentRun: async () => ({ ok: true, message: 'Applied 1 file(s)', appliedFiles: ['pages/CheckoutPage.ts'], contractUpdated: true }),
   rejectAgentRun: async () => ({ ok: true, message: 'Rejection recorded', appliedFiles: [], contractUpdated: true }),
+  downloadHealingReport: async (agentRunId, kind) => {
+    healingDownloadCalls.push({ agentRunId, kind });
+    return { ok: true, message: `Downloaded ${kind} for ${agentRunId}.` };
+  },
+  openHealingHtmlReport: async (batchId) => { healingHtmlOpenCalls.push(batchId); return true; },
   onAgentProgress: () => () => {},
   listProposals: async () => proposalList,
   analyzeBatchFailures: async () => [FAILURE],
@@ -1053,6 +1091,30 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   click(testid('agent-open-settings'));
   await flush(250);
   check('the banner button opens Settings', !!testid('ai-provider-select'));
+
+  // Healer run result card — classification, validation/diff and report controls.
+  nav('AI Agent Hub'); await flush(300);
+  const healerRoleSelect = testid('agent-single-role-select');
+  if (healerRoleSelect) setSelectValue(healerRoleSelect, 'healer');
+  await flush(100);
+  const runHealerButton = findButton('Run healer');
+  check('Agent Hub offers a healer run from the single-agent selector', healerRoleSelect?.value === 'healer' && !!runHealerButton);
+  if (runHealerButton) click(runHealerButton);
+  await flush(250);
+  const healingCard = testid('healing-result-card');
+  const successfulHealingCase = testid('healing-case');
+  check('healer result card renders the run id and mixed verdict summary', !!healingCard && healingCard.dataset.runId === 'AGENT-HEALER-0003' && /One automation patch passed validation/.test(healingCard.textContent || ''));
+  check('healer card shows classification, validation duration, updated path and before/after diff', !!successfulHealingCase && /Automation Healed & Updated/.test(successfulHealingCase.textContent || '') && /Validated: Passed in 1\.87s/.test(successfulHealingCase.textContent || '') && /tests\/checkout\.spec\.ts/.test(testid('healing-updated-path')?.textContent || '') && /getByText\('Checkout'\)/.test(testid('healing-code-diff')?.textContent || '') && /getByRole\('button'/.test(testid('healing-code-diff')?.textContent || ''));
+  const defectCard = [...window.document.querySelectorAll('[data-testid="healing-case"]')].find((node) => /payment service outage/.test(node.textContent || ''));
+  check('application defect is prominently highlighted without a test-code diff', !!defectCard && /Application Defect Highlighted/.test(defectCard.textContent || '') && /Application defect — no test code changed/.test(defectCard.textContent || '') && !defectCard.querySelector('[data-testid="healing-code-diff"]'));
+  check('PDF, PDF+HTML ZIP and HTML report actions are available', !!testid('healing-download-pdf') && !testid('healing-download-pdf').disabled && !!testid('healing-download-bundle') && !testid('healing-download-bundle').disabled && !!testid('healing-open-html') && !testid('healing-open-html').disabled);
+  if (testid('healing-download-pdf')) click(testid('healing-download-pdf'));
+  await flush(100);
+  if (testid('healing-download-bundle')) click(testid('healing-download-bundle'));
+  await flush(100);
+  if (testid('healing-open-html')) click(testid('healing-open-html'));
+  await flush(100);
+  check('report buttons call their download/open bridges for the selected run and batch', healingDownloadCalls.map((call) => `${call.agentRunId}:${call.kind}`).join(',') === 'AGENT-HEALER-0003:pdf,AGENT-HEALER-0003:bundle' && healingHtmlOpenCalls.join(',') === 'RUN-0007');
 
   // Test Explorer — click a test to reveal implemented steps
   nav('Test Explorer'); await flush(250);

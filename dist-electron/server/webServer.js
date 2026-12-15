@@ -437,6 +437,34 @@ async function handleRequest(req, res) {
         sendJson(res, 200, { username: session.user.username, role: session.user.role, displayName: session.user.displayName });
         return;
     }
+    // ── Authenticated healer PDF / PDF+HTML bundle downloads (tenant scoped) ──
+    if (pathname.startsWith('/api/healing-reports/') && method === 'GET') {
+        const match = pathname.match(/^\/api\/healing-reports\/([A-Za-z0-9_-]{1,100})\/(pdf|bundle\.zip)$/);
+        if (!match) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Healing report not found.');
+            return;
+        }
+        const [, agentRunId, type] = match;
+        try {
+            await (0, auth_1.withTenant)(session, async () => {
+                const artifact = agentOrchestrator.getHealingReportArtifactPath(agentRunId, type === 'pdf' ? 'pdf' : 'bundle');
+                const fileName = path_1.default.basename(artifact);
+                res.writeHead(200, {
+                    'Content-Type': type === 'pdf' ? 'application/pdf' : 'application/zip',
+                    'Content-Length': String(fs_1.default.statSync(artifact).size),
+                    'Content-Disposition': `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+                    'Cache-Control': 'private, no-store',
+                    'X-Content-Type-Options': 'nosniff',
+                });
+                fs_1.default.createReadStream(artifact).pipe(res);
+            });
+        }
+        catch (error) {
+            if (!res.headersSent)
+                res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error?.message || 'Healing report not found.');
+        }
+        return;
+    }
     // ── Admin team management ──────────────────────────────────────────────────
     if (pathname.startsWith('/api/team/')) {
         if (session.user.role !== 'admin') {

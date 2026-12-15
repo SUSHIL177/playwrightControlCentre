@@ -4,6 +4,9 @@ import {
   Bot,
   Check,
   ChevronRight,
+  Download,
+  ExternalLink,
+  FileArchive,
   FileCode2,
   GitBranch,
   Loader2,
@@ -20,6 +23,8 @@ import {
   AgentConfigsPayload,
   AgentContract,
   AgentDecisionResult,
+  AgentHealingCase,
+  AgentHealingOutput,
   AgentHubState,
   AgentProgressEvent,
   AgentProvider,
@@ -88,6 +93,143 @@ const statusTone = (status: AgentRunResult['status']): string => {
   }
 };
 
+interface HealingResultCardProps {
+  output: AgentHealingOutput;
+  runId: string;
+  actionBusy: 'pdf' | 'bundle' | 'html' | null;
+  notice: string;
+  onDownload: (kind: 'pdf' | 'bundle') => void;
+  onOpenHtml: (batchId: string) => void;
+}
+
+const isAgentHealingOutput = (value: unknown): value is AgentHealingOutput => {
+  if (!value || typeof value !== 'object') return false;
+  const output = value as Partial<AgentHealingOutput>;
+  return (
+    typeof output.batchId === 'string' &&
+    ['automation_healed', 'application_defect', 'mixed'].includes(String(output.overallVerdict)) &&
+    typeof output.summary === 'string' &&
+    typeof output.confidence === 'number' &&
+    Array.isArray(output.cases) &&
+    output.cases.every((entry) => entry && typeof entry.testTitle === 'string' && typeof entry.specFile === 'string' &&
+      ['automation_script_issue', 'application_defect'].includes(entry.classification))
+  );
+};
+
+const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, actionBusy, notice, onDownload, onOpenHtml }) => {
+  const artifacts = output.reportArtifacts;
+  return (
+    <section className="rounded-xl border border-indigo-500/40 bg-indigo-950/25 p-3 space-y-3" data-testid="healing-result-card" data-run-id={runId}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-200">Healing &amp; Validation Result</h3>
+          <p className="mt-1 text-[11px] text-slate-300">{output.summary}</p>
+        </div>
+        <span className="rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2 py-1 text-[9px] font-bold uppercase text-indigo-200">
+          {output.overallVerdict.replace(/_/g, ' ')} · {Math.round(output.confidence * 100)}%
+        </span>
+      </div>
+
+      {output.cases.length === 0 ? (
+        <div className="rounded-lg border border-pw-border bg-black/30 p-2 text-[11px] text-slate-400" data-testid="healing-empty-cases">
+          {output.failedTests?.length
+            ? 'No automated patch was produced. The latest-batch failure evidence is included in the report; no project files were changed.'
+            : 'Latest execution passed (0 failures to heal). No project files were changed.'}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {output.cases.map((entry, index) => {
+            const defect = entry.classification === 'application_defect';
+            const updated = entry.codeUpdatedInProject === true && entry.validationStatus === 'PASSED';
+            const rolledBack = entry.validationStatus === 'FAILED_ROLLED_BACK';
+            const badge = defect
+              ? 'Application Defect Highlighted'
+              : updated
+              ? 'Automation Healed & Updated'
+              : rolledBack
+              ? 'Automation Patch Rolled Back'
+              : 'Automation Script Issue';
+            const badgeTone = defect
+              ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+              : updated
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+              : rolledBack
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+              : 'border-slate-500/40 bg-slate-700/50 text-slate-200';
+            const validationText = entry.validationStatus === 'PASSED'
+              ? `Validated: Passed in ${((entry.validationDurationMs || 0) / 1000).toFixed(2)}s`
+              : rolledBack
+              ? `Rolled Back · validation failed in ${((entry.validationDurationMs || 0) / 1000).toFixed(2)}s`
+              : defect
+              ? 'Not run — application defect; test code was not modified'
+              : 'Not validated — patch was not applied';
+            return (
+              <article key={`${entry.specFile}-${entry.testTitle}-${index}`} className="rounded-lg border border-pw-border bg-black/25 p-3 space-y-2" data-testid="healing-case">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-white">{entry.testTitle}</div>
+                    <div className="mt-0.5 text-[10px] font-mono text-slate-500">{entry.specFile}</div>
+                  </div>
+                  <span className={`rounded-full border px-2 py-1 text-[9px] font-bold ${badgeTone}`} data-testid="healing-classification-badge">
+                    {badge}
+                  </span>
+                </div>
+                <div className={`text-[10px] font-semibold ${entry.validationStatus === 'PASSED' ? 'text-emerald-300' : rolledBack ? 'text-amber-300' : defect ? 'text-rose-300' : 'text-slate-400'}`} data-testid="healing-validation-status">
+                  {validationText}
+                </div>
+                <p className="text-[10px] text-slate-300"><span className="text-slate-500">Root cause:</span> {entry.rootCause}</p>
+                {defect ? (
+                  <div className="rounded border border-rose-500/35 bg-rose-950/25 p-2 text-[10px] text-rose-200" data-testid="healing-application-defect">
+                    <strong>Application defect — no test code changed.</strong> {entry.applicationDefectDetails || entry.rootCause}
+                  </div>
+                ) : (
+                  <>
+                    {updated && (
+                      <div className="rounded border border-emerald-500/30 bg-emerald-950/20 px-2 py-1.5 text-[10px] text-emerald-200" data-testid="healing-updated-path">
+                        Updated project file: <code className="font-mono">{entry.targetFile}</code>
+                      </div>
+                    )}
+                    {!updated && entry.targetFile && <div className="text-[10px] text-slate-400">Attempted target: <code className="font-mono">{entry.targetFile}</code></div>}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2" data-testid="healing-code-diff">
+                      <div><div className="mb-1 text-[9px] uppercase tracking-wider text-rose-300">Before</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-rose-500/20 bg-black/50 p-2 text-[10px] font-mono text-slate-300">{entry.originalSnippet || '(empty)'}</pre></div>
+                      <div><div className="mb-1 text-[9px] uppercase tracking-wider text-emerald-300">After</div><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-emerald-500/20 bg-black/50 p-2 text-[10px] font-mono text-slate-200">{entry.replacementSnippet || '(empty)'}</pre></div>
+                    </div>
+                    <p className="text-[10px] text-slate-400">{entry.explanation}</p>
+                  </>
+                )}
+                {entry.validationLog && (rolledBack || entry.validationStatus === 'NOT_APPLIED') && (
+                  <details className="rounded border border-amber-500/25 bg-black/30 p-2" data-testid="healing-validation-log">
+                    <summary className="cursor-pointer text-[10px] font-semibold text-amber-200">Validation / rollback log</summary>
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-[9px] text-slate-300">{entry.validationLog}</pre>
+                  </details>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {output.reportError && <div className="rounded border border-rose-500/40 bg-rose-950/30 p-2 text-[10px] text-rose-200">Report generation failed: {output.reportError}</div>}
+      <div className="flex flex-wrap gap-2 border-t border-indigo-500/20 pt-3">
+        <button type="button" onClick={() => onDownload('pdf')} disabled={!artifacts || actionBusy !== null} data-testid="healing-download-pdf" className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-[10px] font-bold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-40">
+          {actionBusy === 'pdf' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+          Download PDF Analysis
+        </button>
+        <button type="button" onClick={() => onDownload('bundle')} disabled={!artifacts || actionBusy !== null} data-testid="healing-download-bundle" className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-2 text-[10px] font-bold text-indigo-100 hover:bg-indigo-500/25 disabled:cursor-not-allowed disabled:opacity-40">
+          {actionBusy === 'bundle' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileArchive className="h-3.5 w-3.5" />}
+          Download PDF + HTML Report (.zip)
+        </button>
+        <button type="button" onClick={() => onOpenHtml(output.batchId)} disabled={!artifacts?.htmlReportAvailable || actionBusy !== null} data-testid="healing-open-html" className="inline-flex items-center gap-1.5 rounded-lg border border-pw-border bg-slate-800 px-3 py-2 text-[10px] font-bold text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40">
+          {actionBusy === 'html' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}
+          Open HTML Report
+        </button>
+        {!artifacts && !output.reportError && <span className="self-center text-[10px] text-slate-500">Preparing PDF and HTML bundle…</span>}
+        {notice && <span className="self-center text-[10px] text-emerald-300" role="status">{notice}</span>}
+      </div>
+    </section>
+  );
+};
+
 export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData, onOpenSettings }) => {
   const [state, setState] = useState<AgentHubState | null>(null);
   const [activeRole, setActiveRole] = useState<AgentRole>('explorer');
@@ -114,6 +256,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   const [decision, setDecision] = useState<AgentDecisionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeDiff, setActiveDiff] = useState<{ stepIndex: number; fileIndex: number } | null>(null);
+  const [healingReportAction, setHealingReportAction] = useState<'pdf' | 'bundle' | 'html' | null>(null);
+  const [healingReportNotice, setHealingReportNotice] = useState('');
 
   const load = async () => {
     if (!project) return;
@@ -248,6 +392,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     setProgress([]);
     setFeedback('');
     setActiveDiff(null);
+    setHealingReportAction(null);
+    setHealingReportNotice('');
     try {
       const preset = WORKFLOW_PRESETS.find((p) => p.id === presetId) ?? WORKFLOW_PRESETS[0];
       const result =
@@ -314,6 +460,35 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
+  const downloadHealingReport = async (agentRunId: string, kind: 'pdf' | 'bundle') => {
+    setHealingReportAction(kind);
+    setHealingReportNotice('');
+    setError(null);
+    try {
+      const result = await window.pwControlCenter.downloadHealingReport(agentRunId, kind);
+      setHealingReportNotice(result?.cancelled ? 'Download cancelled.' : result?.message || 'Healing report download started.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not download the healing report.');
+    } finally {
+      setHealingReportAction(null);
+    }
+  };
+
+  const openHealingHtmlReport = async (batchId: string) => {
+    if (!batchId) return;
+    setHealingReportAction('html');
+    setHealingReportNotice('');
+    setError(null);
+    try {
+      await window.pwControlCenter.openHealingHtmlReport(batchId);
+      setHealingReportNotice('Interactive Playwright HTML report opened.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not open the Playwright HTML report.');
+    } finally {
+      setHealingReportAction(null);
+    }
+  };
+
   if (!project) {
     return (
       <div className="p-8 text-center text-slate-400 text-sm">
@@ -337,7 +512,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           <p className="text-xs text-slate-400 mt-0.5 max-w-3xl">
             PACC's own multi-agent pipeline for <span className="text-sky-300 font-mono">{project.name}</span>. Each agent is a
             Markdown contract in <code className="font-mono text-slate-300">.pacc/agents/</code> — edit the contract, pick the model
-            per role, then run one agent or a chained workflow. Nothing is written without your approval.
+            per role, then run one agent or a chained workflow. Generated proposals need your approval; healer patches are backed up, validated and rolled back when validation fails.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -639,6 +814,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
               <select
                 value={singleRole}
                 onChange={(e) => setSingleRole(e.target.value as AgentRole)}
+                data-testid="agent-single-role-select"
                 className="w-full bg-pw-navy border border-pw-border rounded-lg px-2.5 py-2 text-xs text-white"
               >
                 {ROLE_ORDER.map((role) => (
@@ -823,6 +999,17 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
 
                 {step.summary && <p className="text-[11px] text-slate-300">{step.summary}</p>}
                 {step.error && <p className="text-[11px] text-rose-300">{step.error}</p>}
+
+                {step.role === 'healer' && isAgentHealingOutput(step.output) && (
+                  <HealingResultCard
+                    output={step.output}
+                    runId={run.runId}
+                    actionBusy={healingReportAction}
+                    notice={healingReportNotice}
+                    onDownload={(kind) => void downloadHealingReport(run.runId, kind)}
+                    onOpenHtml={(batchId) => void openHealingHtmlReport(batchId)}
+                  />
+                )}
 
                 {step.output !== undefined && step.output !== null && (
                   <details className="bg-black/40 border border-pw-border rounded p-2">

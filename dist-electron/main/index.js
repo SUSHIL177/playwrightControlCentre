@@ -395,6 +395,24 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_REJECT, (_, request) => {
         return agentOrchestrator.reject(request);
     });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_HEALING_DOWNLOAD, async (_, agentRunId, kind) => {
+        if (kind !== 'pdf' && kind !== 'bundle')
+            throw new Error('Unknown healing report download type.');
+        const sourcePath = agentOrchestrator.getHealingReportArtifactPath(agentRunId, kind);
+        const extension = kind === 'pdf' ? 'pdf' : 'zip';
+        const result = mainWindow
+            ? await electron_1.dialog.showSaveDialog(mainWindow, { title: 'Download Healing Report', defaultPath: path_1.default.basename(sourcePath), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] })
+            : await electron_1.dialog.showSaveDialog({ title: 'Download Healing Report', defaultPath: path_1.default.basename(sourcePath), filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+        if (result.canceled || !result.filePath)
+            return { ok: false, cancelled: true, message: 'Download cancelled.' };
+        fs_1.default.copyFileSync(sourcePath, result.filePath);
+        return { ok: true, filePath: result.filePath, message: `Healing report saved to ${result.filePath}` };
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_HEALING_OPEN_HTML, (_, batchId) => {
+        const htmlPath = agentOrchestrator.getHealingHtmlReportPath(batchId);
+        (0, runtime_1.openPath)(htmlPath);
+        return true;
+    });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_GET, () => {
         return settingsService.getSettings();
     });
