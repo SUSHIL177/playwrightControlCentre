@@ -15,7 +15,7 @@ import { IPC } from '../../shared/ipcChannels';
 import { getDb, getLatestBatchRow, listFailureRowsForBatch, listProposalRowsForBatch } from '../database/db';
 import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import { SettingsService } from './SettingsService';
-import { chatCompletion } from './AiProviderClient';
+import { LlmClientService } from './LlmClientService';
 import { AI_PROVIDER_LABELS, isAiProviderConfigured } from '../../shared/aiProviders';
 
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
@@ -32,7 +32,12 @@ const SPEC_PROMPT_LIMIT = 48 * 1024;
 export type HealingProgressEmitter = (event: string, payload: HealingProgressEvent) => void;
 
 export class FailureIntelligenceService {
-  constructor(private settingsService: SettingsService) {}
+  /** Unified LLM client — every AI call inherits the global provider/model/key. */
+  private readonly llm: LlmClientService;
+
+  constructor(private settingsService: SettingsService) {
+    this.llm = new LlmClientService(settingsService);
+  }
 
   private emit(
     onProgress: HealingProgressEmitter | undefined,
@@ -294,7 +299,7 @@ export class FailureIntelligenceService {
     const apiKey = this.settingsService.getApiKey();
     if (settings.ai.analysisEnabled && isAiProviderConfigured(settings.ai, Boolean(apiKey))) {
       try {
-        const llmResult = await this.queryConfiguredLLM(settings.ai, apiKey, res);
+        const llmResult = await this.queryConfiguredLLM(res);
         if (llmResult) {
           category = llmResult.category || category;
           classification = llmResult.classification || classification;
@@ -335,15 +340,11 @@ export class FailureIntelligenceService {
     };
   }
 
-  private async queryConfiguredLLM(
-    ai: { provider: any; model: string; baseUrl: string; endpoint: string },
-    apiKey: string | null,
-    res: any
-  ): Promise<any | null> {
+  private async queryConfiguredLLM(res: any): Promise<any | null> {
     const prompt = `Analyze this Playwright test failure and return strict JSON with keys: category, classification, probableRootCause, confidence (0-1), recommendedAction, healingEligible (boolean). Never mark business value mismatches as healingEligible.\nTest: ${res.test_title}\nError: ${res.error_message}\nStack: ${(res.stack_trace || '').slice(0, 1500)}`;
 
-    // One routing point for every provider (Gemini / any OpenAI-compatible gateway / Ollama).
-    const result = await chatCompletion({ settings: ai as any, apiKey, user: prompt, json: true });
+    // Unified client: global provider/model/key (Gemini, any OpenAI-compatible gateway, Ollama).
+    const result = await this.llm.callConfiguredLlm({ userPrompt: prompt, json: true });
     return this.extractJsonObject(result.text);
   }
 
@@ -367,11 +368,12 @@ export class FailureIntelligenceService {
    * caller can extract the JSON object with a tolerant parser.
    */
   private async queryHealingLLM(prompt: string): Promise<string> {
-    const settings = this.settingsService.getSettings();
-    const apiKey = this.settingsService.getApiKey();
-    const signal = AbortSignal.timeout(HEALING_LLM_TIMEOUT_MS);
-    // Same router as every other feature: Gemini, any OpenAI-compatible Base URL, or Ollama.
-    const result = await chatCompletion({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+    // Same unified client as every other feature: Gemini, any OpenAI-compatible Base URL, or Ollama.
+    const result = await this.llm.callConfiguredLlm({
+      userPrompt: prompt,
+      json: true,
+      signal: AbortSignal.timeout(HEALING_LLM_TIMEOUT_MS),
+    });
     return result.text;
   }
 

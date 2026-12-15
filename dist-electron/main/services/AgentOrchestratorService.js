@@ -9,7 +9,7 @@ const path_1 = __importDefault(require("path"));
 const crypto_1 = require("crypto");
 const db_1 = require("../database/db");
 const changeApplier_1 = require("./changeApplier");
-const AiProviderClient_1 = require("./AiProviderClient");
+const LlmClientService_1 = require("./LlmClientService");
 const aiProviders_1 = require("../../shared/aiProviders");
 const pathSecurity_1 = require("../utils/pathSecurity");
 const AGENT_META = [
@@ -372,8 +372,11 @@ class AgentOrchestratorService {
     settingsService;
     /** In-memory run log per project (also persisted to `.pacc/runs/*.json`). */
     runs = new Map();
+    /** Unified LLM client — agents inherit the global AI settings unless overridden. */
+    llm;
     constructor(settingsService) {
         this.settingsService = settingsService;
+        this.llm = new LlmClientService_1.LlmClientService(settingsService);
     }
     /* ── contracts ──────────────────────────────────────────────────────── */
     /** Scaffold `.pacc/agents/*.md` for every role that does not have a contract yet. */
@@ -390,45 +393,118 @@ class AgentOrchestratorService {
         }
         return created;
     }
-    roleConfigs() {
-        const defaults = this.settingsService.getSettings().ai;
-        const frontier = defaults.model && /pro|gpt-5|large|opus/i.test(defaults.model) ? defaults.model : FRONTIER_MODEL_DEFAULT;
-        const fast = defaults.model && /flash|mini|small|haiku|lite/i.test(defaults.model) ? defaults.model : FAST_MODEL_DEFAULT;
+    /** Raw per-role overrides as stored (every field optional → inherit). */
+    storedOverrides() {
         let stored = {};
         try {
             const row = (0, db_1.getDb)().prepare('SELECT value FROM app_settings WHERE key = ?').get(CONFIG_KEY);
             if (row?.value)
-                stored = JSON.parse(row.value);
+                stored = JSON.parse(row.value) || {};
         }
         catch {
             stored = {};
         }
-        const out = {};
-        for (const meta of AGENT_META) {
-            const saved = stored[meta.role];
-            const savedProvider = saved?.provider ? (0, aiProviders_1.canonicalAiProvider)(saved.provider) : null;
-            out[meta.role] = {
-                role: meta.role,
-                provider: savedProvider || (0, aiProviders_1.canonicalAiProvider)(defaults.provider),
-                model: saved?.model || meta.defaultModel(frontier, fast),
-                // A role-level Base URL overrides the global one; otherwise the Settings Base URL applies.
-                endpoint: saved?.endpoint || defaults.baseUrl || defaults.endpoint || '',
-            };
-        }
-        return out;
+        return stored;
     }
-    saveRoleConfig(config) {
-        metaFor(config.role);
-        const current = this.roleConfigs();
-        current[config.role] = { ...current[config.role], ...config };
-        const serializable = {};
-        for (const [role, cfg] of Object.entries(current)) {
-            serializable[role] = { provider: cfg.provider, model: cfg.model, endpoint: cfg.endpoint };
-        }
+    writeOverrides(overrides) {
         (0, db_1.getDb)()
             .prepare(`INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
-            .run(CONFIG_KEY, JSON.stringify(serializable));
-        return this.roleConfigs();
+            .run(CONFIG_KEY, JSON.stringify(overrides));
+    }
+    /** Summary of the global engine the hub inherits from. */
+    globalEngine() {
+        const ai = this.settingsService.getSettings().ai;
+        const resolved = (0, aiProviders_1.resolveAiEndpoint)(ai);
+        const hasCredential = Boolean(this.settingsService.getApiKey(resolved.provider));
+        return {
+            provider: resolved.provider,
+            model: resolved.model,
+            baseUrl: resolved.baseUrl,
+            hasCredential,
+            llmAvailable: (0, aiProviders_1.isAiProviderConfigured)(ai, hasCredential),
+        };
+    }
+    /**
+     * Resolve one role: an explicit override wins, otherwise the agent inherits the global
+     * provider/model/Base URL (the `'inherit'` default).
+     */
+    resolveRole(role, overrides = this.storedOverrides()) {
+        const ai = this.settingsService.getSettings().ai;
+        const override = overrides[role] || {};
+        const providerOverride = String(override.provider ?? 'inherit').trim().toLowerCase();
+        const modelOverride = String(override.model ?? '').trim();
+        const endpointOverride = String(override.endpoint ?? '').trim();
+        const inheritProvider = !providerOverride || providerOverride === 'inherit' || providerOverride === 'default';
+        const inheritModel = !modelOverride || modelOverride === 'inherit' || modelOverride === 'default' || modelOverride === 'global';
+        const inheritBaseUrl = !endpointOverride || endpointOverride === 'inherit' || endpointOverride === 'default';
+        const provider = inheritProvider ? (0, aiProviders_1.canonicalAiProvider)(ai.provider) : (0, aiProviders_1.canonicalAiProvider)(providerOverride);
+        const model = inheritModel ? ai.model : modelOverride;
+        const baseUrl = inheritBaseUrl ? ai.baseUrl || ai.endpoint || '' : endpointOverride;
+        const resolved = (0, aiProviders_1.resolveAiEndpoint)({ provider, model, baseUrl, endpoint: baseUrl });
+        return {
+            role,
+            inherited: inheritProvider && inheritModel && inheritBaseUrl,
+            override,
+            effectiveProvider: resolved.provider,
+            effectiveModel: resolved.model,
+            effectiveBaseUrl: resolved.baseUrl,
+            provider: resolved.provider,
+            model: resolved.model,
+            endpoint: resolved.baseUrl,
+            // What the unified client should be told: inherit or an explicit override.
+            overriddenProvider: inheritProvider ? 'inherit' : (0, aiProviders_1.canonicalAiProvider)(providerOverride),
+            overriddenModel: inheritModel ? null : modelOverride,
+            overriddenBaseUrl: inheritBaseUrl ? null : endpointOverride,
+            // Tier suggestion only — the agent still inherits unless the user picks it.
+            suggestedModel: metaFor(role).defaultModel(FRONTIER_MODEL_DEFAULT, FAST_MODEL_DEFAULT),
+        };
+    }
+    /** Resolved configuration for every agent (inheritance applied). */
+    roleConfigs() {
+        const overrides = this.storedOverrides();
+        const out = {};
+        for (const meta of AGENT_META)
+            out[meta.role] = this.resolveRole(meta.role, overrides);
+        return out;
+    }
+    /** Public API: global engine + resolved configs (AI Agent Hub banner & per-agent selectors). */
+    getAgentConfigs() {
+        return { globalAi: this.globalEngine(), configs: this.roleConfigs() };
+    }
+    /**
+     * Save one agent's override. `provider: 'inherit'` and an empty model reset that field to
+     * the global value, so "Inherit Global Settings" round-trips exactly.
+     */
+    saveAgentOverride(role, override) {
+        metaFor(role);
+        const stored = this.storedOverrides();
+        const providerValue = String(override.provider ?? 'inherit').trim().toLowerCase();
+        const modelValue = String(override.model ?? '').trim();
+        const endpointValue = String(override.endpoint ?? '').trim();
+        const next = {};
+        if (providerValue && providerValue !== 'inherit' && providerValue !== 'default') {
+            next.provider = (0, aiProviders_1.canonicalAiProvider)(providerValue);
+        }
+        if (modelValue && !['inherit', 'default', 'global'].includes(modelValue.toLowerCase())) {
+            next.model = modelValue;
+        }
+        if (endpointValue && endpointValue !== 'inherit' && endpointValue !== 'default') {
+            next.endpoint = endpointValue;
+        }
+        if (next.provider || next.model || next.endpoint)
+            stored[role] = next;
+        else
+            delete stored[role];
+        this.writeOverrides(stored);
+        return this.getAgentConfigs();
+    }
+    /** @deprecated kept for older callers — maps onto `saveAgentOverride`. */
+    saveRoleConfig(config) {
+        return this.saveAgentOverride(config.role, {
+            provider: config.provider,
+            model: config.model,
+            endpoint: config.endpoint,
+        }).configs;
     }
     saveContract(projectId, role, markdown) {
         const meta = metaFor(role);
@@ -474,9 +550,15 @@ class AgentOrchestratorService {
             const markdown = readIfExists(absolutePath) ?? buildContractMarkdown(meta);
             return this.buildContract(projectId, meta, markdown, configs[meta.role]);
         });
-        const ai = this.settingsService.getSettings().ai;
-        const llmAvailable = (0, aiProviders_1.isAiProviderConfigured)(ai, Boolean(this.settingsService.getApiKey()));
-        return { projectId, contracts, runs: this.listRuns(projectId), llmAvailable };
+        const globalAi = this.globalEngine();
+        return {
+            projectId,
+            contracts,
+            runs: this.listRuns(projectId),
+            llmAvailable: globalAi.llmAvailable,
+            globalAi,
+            configs,
+        };
     }
     /* ── run persistence ────────────────────────────────────────────────── */
     runsDir(projectId) {
@@ -596,25 +678,31 @@ class AgentOrchestratorService {
                 let provider = config.provider;
                 let usedModel = config.model;
                 let summary = '';
-                const apiKey = (() => {
-                    try {
-                        return this.settingsService.getApiKey();
-                    }
-                    catch {
-                        return null;
-                    }
-                })();
-                if (config.provider !== 'heuristic_offline' && (apiKey || config.provider === 'ollama')) {
-                    progress(i, role, 'response', `Calling ${config.provider}/${config.model}…`);
-                    const raw = await this.callModel({
-                        provider: config.provider,
-                        model: config.model,
-                        endpoint: config.endpoint || '',
-                        apiKey: apiKey || '',
-                        system: this.systemPrompt(meta, contract),
-                        user: prompt,
+                // One unified client: with no override this agent inherits the global AI settings and
+                // the encrypted credential stored for that provider.
+                const target = this.llm.resolveTarget({
+                    overrideProvider: config.overriddenProvider ?? 'inherit',
+                    overrideBaseUrl: config.overriddenBaseUrl ?? null,
+                    overrideModel: config.overriddenModel ?? null,
+                });
+                const configLabel = config.inherited
+                    ? `global ${target.provider}/${target.model}`
+                    : `${target.provider}/${target.model} (override)`;
+                if (target.available) {
+                    progress(i, role, 'response', `Calling ${configLabel}…`);
+                    const call = await this.llm.callConfiguredLlm({
+                        systemPrompt: this.systemPrompt(meta, contract),
+                        userPrompt: prompt,
+                        overrideProvider: config.overriddenProvider ?? 'inherit',
+                        overrideBaseUrl: config.overriddenBaseUrl ?? null,
+                        overrideModel: config.overriddenModel ?? null,
+                        json: true,
+                        temperature: 0.1,
+                        signal: AbortSignal.timeout(120_000),
                     });
-                    output = extractJsonObject(raw);
+                    provider = call.provider;
+                    usedModel = call.resolvedModel || call.model;
+                    output = extractJsonObject(call.text);
                     if (!output) {
                         step.status = 'error';
                         step.error = 'The provider returned text that is not valid JSON for the declared Output JSON Schema.';
@@ -771,26 +859,6 @@ class AgentOrchestratorService {
                 parts.push(`Target file contents:\n${sources.join('\n')}`);
         }
         return parts.join('\n\n');
-    }
-    async callModel(args) {
-        // One router for every provider: honours the Settings Base URL (OpenRouter / Groq /
-        // NVIDIA NIM / Mistral / GitHub Models / custom), Gemini, or a local Ollama server.
-        const globalAi = this.settingsService.getSettings().ai;
-        const result = await (0, AiProviderClient_1.chatCompletion)({
-            settings: {
-                ...globalAi,
-                provider: (0, aiProviders_1.canonicalAiProvider)(args.provider),
-                model: args.model,
-                baseUrl: args.endpoint || globalAi.baseUrl,
-                endpoint: args.endpoint || globalAi.endpoint,
-            },
-            apiKey: args.apiKey || null,
-            system: args.system,
-            user: args.user,
-            json: true,
-            signal: AbortSignal.timeout(120_000),
-        });
-        return result.text;
     }
     /* ── deterministic offline implementations (no provider configured) ──── */
     offlineOutput(role, projectId, root, input, targetPaths) {

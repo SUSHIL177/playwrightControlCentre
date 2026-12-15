@@ -11,7 +11,7 @@ const crypto_1 = require("crypto");
 const ipcChannels_1 = require("../../shared/ipcChannels");
 const db_1 = require("../database/db");
 const pathSecurity_1 = require("../utils/pathSecurity");
-const AiProviderClient_1 = require("./AiProviderClient");
+const LlmClientService_1 = require("./LlmClientService");
 const aiProviders_1 = require("../../shared/aiProviders");
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const VALIDATION_LOG_LIMIT = 32 * 1024;
@@ -25,8 +25,11 @@ const MAX_REPAIR_ATTEMPTS = 2;
 const SPEC_PROMPT_LIMIT = 48 * 1024;
 class FailureIntelligenceService {
     settingsService;
+    /** Unified LLM client — every AI call inherits the global provider/model/key. */
+    llm;
     constructor(settingsService) {
         this.settingsService = settingsService;
+        this.llm = new LlmClientService_1.LlmClientService(settingsService);
     }
     emit(onProgress, phase, message, stream = 'system', extra) {
         if (!onProgress)
@@ -235,7 +238,7 @@ class FailureIntelligenceService {
         const apiKey = this.settingsService.getApiKey();
         if (settings.ai.analysisEnabled && (0, aiProviders_1.isAiProviderConfigured)(settings.ai, Boolean(apiKey))) {
             try {
-                const llmResult = await this.queryConfiguredLLM(settings.ai, apiKey, res);
+                const llmResult = await this.queryConfiguredLLM(res);
                 if (llmResult) {
                     category = llmResult.category || category;
                     classification = llmResult.classification || classification;
@@ -275,10 +278,10 @@ class FailureIntelligenceService {
             createdAt: new Date().toISOString(),
         };
     }
-    async queryConfiguredLLM(ai, apiKey, res) {
+    async queryConfiguredLLM(res) {
         const prompt = `Analyze this Playwright test failure and return strict JSON with keys: category, classification, probableRootCause, confidence (0-1), recommendedAction, healingEligible (boolean). Never mark business value mismatches as healingEligible.\nTest: ${res.test_title}\nError: ${res.error_message}\nStack: ${(res.stack_trace || '').slice(0, 1500)}`;
-        // One routing point for every provider (Gemini / any OpenAI-compatible gateway / Ollama).
-        const result = await (0, AiProviderClient_1.chatCompletion)({ settings: ai, apiKey, user: prompt, json: true });
+        // Unified client: global provider/model/key (Gemini, any OpenAI-compatible gateway, Ollama).
+        const result = await this.llm.callConfiguredLlm({ userPrompt: prompt, json: true });
         return this.extractJsonObject(result.text);
     }
     /** True when a real AI model is configured for healing (anything except the offline engine + key/Ollama). */
@@ -300,11 +303,12 @@ class FailureIntelligenceService {
      * caller can extract the JSON object with a tolerant parser.
      */
     async queryHealingLLM(prompt) {
-        const settings = this.settingsService.getSettings();
-        const apiKey = this.settingsService.getApiKey();
-        const signal = AbortSignal.timeout(HEALING_LLM_TIMEOUT_MS);
-        // Same router as every other feature: Gemini, any OpenAI-compatible Base URL, or Ollama.
-        const result = await (0, AiProviderClient_1.chatCompletion)({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+        // Same unified client as every other feature: Gemini, any OpenAI-compatible Base URL, or Ollama.
+        const result = await this.llm.callConfiguredLlm({
+            userPrompt: prompt,
+            json: true,
+            signal: AbortSignal.timeout(HEALING_LLM_TIMEOUT_MS),
+        });
         return result.text;
     }
     /** Tolerant JSON extraction — LLMs love wrapping payloads in markdown fences. */

@@ -747,6 +747,55 @@ export interface AgentRoleConfig {
   endpoint?: string;
 }
 
+/** Per-agent override. Every field defaults to `'inherit'` → global AI settings apply. */
+export interface AgentModelOverride {
+  /** `'inherit'` (or omitted) uses the global provider. */
+  provider?: AgentProvider | 'inherit';
+  /** `'inherit'` (or omitted) uses the global model. */
+  model?: string;
+  /** Optional Base URL override; omit to inherit `aiBaseUrl`. */
+  endpoint?: string;
+}
+
+/** A role's resolved configuration: the override (if any) plus what will really run. */
+export interface AgentResolvedConfig {
+  role: AgentRole;
+  /** true → this agent inherits the global provider/model. */
+  inherited: boolean;
+  override: AgentModelOverride;
+  effectiveProvider: AIProviderId;
+  effectiveModel: string;
+  effectiveBaseUrl: string;
+  /** Provider/model that will actually be used (mirrors the effective values). */
+  provider: AgentProvider;
+  model: string;
+  endpoint?: string;
+  /** Values handed to the unified client: `'inherit'` / null means "use the global settings". */
+  overriddenProvider: AgentProvider | 'inherit';
+  overriddenModel: string | null;
+  overriddenBaseUrl: string | null;
+  /**
+   * Role-appropriate suggestion (fast tier for explorer/triager/analyst/planner/optimizer,
+   * frontier tier for generator/reviewer/healer). Offered in the override picker — never
+   * applied unless the user chooses it.
+   */
+  suggestedModel: string;
+}
+
+/** Compact summary of the global engine the hub inherits from. */
+export interface AgentEngineSummary {
+  provider: AIProviderId;
+  model: string;
+  baseUrl: string;
+  hasCredential: boolean;
+  llmAvailable: boolean;
+}
+
+export interface AgentConfigsPayload {
+  globalAi: AgentEngineSummary;
+  configs: Record<string, AgentResolvedConfig>;
+}
+
 export interface AgentContract {
   role: AgentRole;
   title: string;
@@ -843,4 +892,8 @@ export interface AgentHubState {
   runs: AgentRunResult[];
   /** False when no provider key is configured — agents then run in deterministic offline mode. */
   llmAvailable: boolean;
+  /** Global AI engine every agent inherits from (provider · model · base URL). */
+  globalAi: AgentEngineSummary;
+  /** Resolved per-role configuration (inheritance applied). */
+  configs: Record<string, AgentResolvedConfig>;
 }

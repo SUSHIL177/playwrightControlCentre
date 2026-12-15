@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { getDb } from '../database/db';
 import { assertPathWithinRoot } from '../utils/pathSecurity';
 import { SettingsService } from './SettingsService';
-import { chatCompletion } from './AiProviderClient';
+import { LlmClientService } from './LlmClientService';
 import { isAiProviderConfigured } from '../../shared/aiProviders';
 import {
   FrameworkAuditReport,
@@ -450,6 +450,8 @@ function applyDeductions(findings: AuditFinding[]): { healthScore: number; categ
 
 export class FrameworkAuditService {
   private settingsService = new SettingsService();
+  /** Unified LLM client (global settings + encrypted credential). */
+  private llm = new LlmClientService(this.settingsService);
 
   /** Full audit — clears stale findings by replacing the persisted row wholesale. */
   async auditProject(projectId: string): Promise<FrameworkAuditReport> {
@@ -1829,11 +1831,12 @@ export class FrameworkAuditService {
 
   /* ── Optional AI enrichment (deterministic fallback always wins on error) ── */
   private async queryLlm(prompt: string): Promise<string> {
-    const settings = this.settingsService.getSettings();
-    const apiKey = this.settingsService.getApiKey();
-    const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
-    // Shared router → honours the custom Base URL for any OpenAI-compatible gateway.
-    const result = await chatCompletion({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+    // Unified client → global provider/model/key and the custom Base URL for any gateway.
+    const result = await this.llm.callConfiguredLlm({
+      userPrompt: prompt,
+      json: true,
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    });
     return result.text;
   }
 
