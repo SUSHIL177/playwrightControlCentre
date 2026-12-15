@@ -487,6 +487,7 @@ export default function App() {
             <AgentHubPage
               project={activeProject}
               isRunning={isRunning}
+              onOpenSettings={() => setRoute('settings')}
               onRefreshData={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}

@@ -380,6 +380,9 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, (_, config) => {
         return agentOrchestrator.saveRoleConfig(config);
     });
+    // Inherit-from-global engine config + per-agent model overrides.
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_GET_CONFIGS, () => agentOrchestrator.getAgentConfigs());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_OVERRIDE, (_, role, override) => agentOrchestrator.saveAgentOverride(role, override));
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RUN, (event, request) => {
         return agentOrchestrator.runSingle(request, (_channel, payload) => emitAgentEvent(event, payload));
     });

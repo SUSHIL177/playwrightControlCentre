@@ -35,6 +35,8 @@ import {
   AgentProgressEvent,
   AgentRole,
   AgentRoleConfig,
+  AgentModelOverride,
+  AgentConfigsPayload,
   AgentRunResult,
   AgentTaskRequest,
   AgentWorkflowRequest,
@@ -147,6 +149,11 @@ const controlCenterAPI = {
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
   saveAgentConfig: (config: AgentRoleConfig): Promise<Record<string, AgentRoleConfig>> =>
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONFIG, config),
+  /** Global engine + per-role resolved configs (inheritance applied). */
+  getAgentConfigs: (): Promise<AgentConfigsPayload> => ipcRenderer.invoke(IPC.AGENT_GET_CONFIGS),
+  /** Save/clear one agent's model override; `{ provider: 'inherit', model: '' }` resets it. */
+  saveAgentOverride: (role: AgentRole, override: AgentModelOverride): Promise<AgentConfigsPayload> =>
+    ipcRenderer.invoke(IPC.AGENT_SAVE_OVERRIDE, role, override),
   runAgent: (request: AgentTaskRequest): Promise<AgentRunResult> => ipcRenderer.invoke(IPC.AGENT_RUN, request),
   runAgentWorkflow: (request: AgentWorkflowRequest): Promise<AgentRunResult> =>
     ipcRenderer.invoke(IPC.AGENT_RUN_WORKFLOW, request),

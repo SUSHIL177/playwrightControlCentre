@@ -87,6 +87,10 @@ const controlCenterAPI = {
     getAgentHub: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HUB, projectId),
     saveAgentContract: (projectId, role, markdown) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
     saveAgentConfig: (config) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, config),
+    /** Global engine + per-role resolved configs (inheritance applied). */
+    getAgentConfigs: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_GET_CONFIGS),
+    /** Save/clear one agent's model override; `{ provider: 'inherit', model: '' }` resets it. */
+    saveAgentOverride: (role, override) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_OVERRIDE, role, override),
     runAgent: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN, request),
     runAgentWorkflow: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, request),
     approveAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_APPROVE, request),

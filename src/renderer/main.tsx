@@ -262,6 +262,8 @@ if (!window.pwControlCenter) {
     getAgentHub: (id: string) => rpc('getAgentHub', id),
     saveAgentContract: (id: string, role: string, md: string) => rpc('saveAgentContract', id, role, md),
     saveAgentConfig: (cfg: any) => rpc('saveAgentConfig', cfg),
+    getAgentConfigs: () => rpc('getAgentConfigs'),
+    saveAgentOverride: (role: string, override: any) => rpc('saveAgentOverride', role, override),
     runAgent: (req: any) => rpc('runAgent', req),
     runAgentWorkflow: (req: any) => rpc('runAgentWorkflow', req),
     approveAgentRun: (req: any) => rpc('approveAgentRun', req),

@@ -92,6 +92,10 @@ export const IPC = {
   AGENT_HUB: 'agent:hub',
   AGENT_SAVE_CONTRACT: 'agent:save-contract',
   AGENT_SAVE_CONFIG: 'agent:save-config',
+  /** Global engine + resolved per-agent configs (inheritance applied). */
+  AGENT_GET_CONFIGS: 'agent:get-configs',
+  /** Save/clear one agent's model override ('inherit' resets to global settings). */
+  AGENT_SAVE_OVERRIDE: 'agent:save-override',
   AGENT_RUN: 'agent:run',
   AGENT_RUN_WORKFLOW: 'agent:run-workflow',
   AGENT_APPROVE: 'agent:approve',

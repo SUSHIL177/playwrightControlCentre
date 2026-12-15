@@ -250,6 +250,48 @@ window.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 console.error = (...args) => { if (!String(args[0]).includes('Warning')) process.stdout.write(`[console.error] ${args.map(String).join(' ')}\n`); };
 
 // ── Mock bridge ──────────────────────────────────────────────────────────────
+// Global AI engine + per-agent overrides exercised by the AI Agent Hub section.
+const AGENT_ROLES = ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'];
+const agentGlobalAi = {
+  provider: 'openai-compatible',
+  model: 'openrouter/free',
+  baseUrl: 'https://openrouter.ai/api/v1',
+  hasCredential: true,
+  llmAvailable: true,
+};
+/** role → { provider?, model?, endpoint? } — only roles the user overrode appear here. */
+const agentOverrides = {};
+const agentOverrideCalls = [];
+const agentConfigPayload = () => ({
+  globalAi: { ...agentGlobalAi },
+  configs: Object.fromEntries(
+    AGENT_ROLES.map((role) => {
+      const ov = agentOverrides[role] || {};
+      const inherited = !ov.provider && !ov.model && !ov.endpoint;
+      const effectiveProvider = ov.provider || agentGlobalAi.provider;
+      const effectiveModel = ov.model || agentGlobalAi.model;
+      return [
+        role,
+        {
+          role,
+          inherited,
+          override: { ...ov },
+          effectiveProvider,
+          effectiveModel,
+          effectiveBaseUrl: ov.endpoint || agentGlobalAi.baseUrl,
+          provider: effectiveProvider,
+          model: effectiveModel,
+          endpoint: ov.endpoint || agentGlobalAi.baseUrl,
+          overriddenProvider: ov.provider || 'inherit',
+          overriddenModel: ov.model || null,
+          overriddenBaseUrl: ov.endpoint || null,
+          suggestedModel: ['generator', 'reviewer', 'healer'].includes(role) ? 'gemini-2.5-pro' : 'gemini-2.5-flash',
+        },
+      ];
+    })
+  ),
+});
+
 const healingProgressCbs = new Set();
 const executionCompletedCbs = new Set();
 const terminalLogCbs = new Set();
@@ -381,11 +423,15 @@ const mock = {
       { relativePath: 'pages/CheckoutPage.ts', action: 'create', originalCode: '', proposedCode: "import { Locator, Page } from '@playwright/test';\n\nexport class CheckoutPage {\n  readonly page: Page;\n}\n", explanation: 'New page object', unifiedDiff: '--- a/pages/CheckoutPage.ts\n+++ b/pages/CheckoutPage.ts' },
     ],
   }),
+  // ── per-agent model overrides (inheritance from the global AI settings) ──
+  // agentGlobalAi / agentOverrides / agentConfigPayload are declared before this object.
   flowApplyChanges: async () => ({ ok: true, message: 'Applied 1 file(s) — backups in .pw-control-center-backups/x', appliedFiles: ['pages/CheckoutPage.ts'], backupDir: '.pw-control-center-backups/x' }),
-  // PACC multi-agent hub
+  // PACC multi-agent hub — every agent inherits the global engine by default
   getAgentHub: async () => ({
     projectId: 'p-1',
-    llmAvailable: false,
+    llmAvailable: true,
+    globalAi: agentGlobalAi,
+    configs: agentConfigPayload().configs,
     runs: [],
     contracts: ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].map((role) => ({
       role,
@@ -400,6 +446,18 @@ const mock = {
   }),
   saveAgentContract: async (_id, role, markdown) => ({ role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown, sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } }),
   saveAgentConfig: async (config) => ({ [config.role]: config }),
+  getAgentConfigs: async () => agentConfigPayload(),
+  saveAgentOverride: async (role, override) => {
+    const inherit = (v) => !v || v === 'inherit' || v === 'default';
+    const next = { provider: undefined, model: undefined, endpoint: undefined };
+    if (!inherit(override?.provider)) next.provider = override.provider;
+    if (!inherit(override?.model)) next.model = override.model;
+    if (!inherit(override?.endpoint)) next.endpoint = override.endpoint;
+    if (next.provider || next.model || next.endpoint) agentOverrides[role] = next;
+    else delete agentOverrides[role];
+    agentOverrideCalls.push({ role, override: { ...override } });
+    return agentConfigPayload();
+  },
   runAgent: async (req) => ({ runId: 'AGENT-TEST-0001', projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: { summary: 'offline' } }] }),
   runAgentWorkflow: async (req) => ({ runId: 'AGENT-TEST-0002', projectId: req.projectId, kind: 'chain', roles: req.roles, status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: req.roles.map((role, index) => ({ index, role, title: `${role} agent`, status: 'done', summary: `${role} done`, confidence: 0.5 })) }),
   approveAgentRun: async () => ({ ok: true, message: 'Applied 1 file(s)', appliedFiles: ['pages/CheckoutPage.ts'], contractUpdated: true }),
@@ -543,6 +601,14 @@ const click = (el) => {
 };
 const isRunningFlag = () => /EXECUTING/.test(bodyText());
 const findButton = (text) => [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes(text));
+const testid = (id) => window.document.querySelector(`[data-testid="${id}"]`);
+// React controlled <select>: use the native setter so the change is not swallowed by the tracker.
+const setSelectValue = (el, value) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+  if (setter) setter.call(el, value);
+  else el.value = value;
+  el.dispatchEvent(new window.Event('change', { bubbles: true }));
+};
 const tick = () => new Promise((r) => setTimeout(r, 50));
 const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); } };
 
@@ -937,8 +1003,56 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   nav('AI Agent Hub'); await flush(300);
   check('AI Agent Hub mounts', /AI Agent Hub/.test(bodyText()) && /Agent contracts/.test(bodyText()));
   check('all eight agent contracts are selectable', ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].every((r) => bodyText().toLowerCase().includes(r)));
-  check('offline deterministic mode is disclosed when no provider key exists', /Offline deterministic mode/i.test(bodyText()));
   check('single-agent and chained workflow modes are offered', !!findButton('Single agent') && !!findButton('Chained workflow'));
+
+  // Active AI Engine banner + per-agent "Model Override"
+  const engineBanner = testid('agent-engine-banner');
+  check('the Active AI Engine banner is shown', !!engineBanner && /Active AI Engine/i.test(engineBanner.textContent || ''));
+  const engineProvider = (testid('agent-engine-provider')?.textContent || '').trim();
+  const engineModel = (testid('agent-engine-model')?.textContent || '').trim();
+  check('the banner shows the inherited global provider', engineProvider === 'openai-compatible');
+  check('the banner shows the inherited global model', engineModel === 'openrouter/free');
+  check('the banner discloses the stored credential', /key stored/i.test(engineBanner?.textContent || ''));
+  check('the banner links to Settings', !!testid('agent-open-settings') && /Settings/i.test(testid('agent-open-settings').textContent || ''));
+
+  const agentProviderSelect = testid('agent-provider-select');
+  const agentModelSelect = testid('agent-model-override');
+  check('each agent exposes a Model Override selector', !!agentModelSelect && !!agentProviderSelect);
+  check('the override selector defaults to Inherit Global Settings', agentModelSelect?.value === 'inherit');
+  check('the provider selector defaults to Inherit Global Settings', agentProviderSelect?.value === 'inherit');
+  check(
+    'Inherit Global Settings is the first option',
+    /^inherit$/.test(agentModelSelect?.options?.[0]?.value || '') && /Inherit Global Settings/i.test(agentModelSelect?.options?.[0]?.textContent || '')
+  );
+  check('the engine line states what the agent inherits', /Inherits openai-compatible · openrouter\/free/i.test(bodyText()));
+  check('the global model is marked in the option list', Array.from(agentModelSelect?.options || []).some((o) => /openrouter\/free · global/.test(o.textContent || '')));
+  check('the role suggestion is offered', Array.from(agentModelSelect?.options || []).some((o) => /gemini-2\.5-flash · suggested/.test(o.textContent || '')));
+  check('agents start un-overridden', !/Override →/.test(testid('agent-effective-config')?.textContent || ''));
+
+  // Choose an explicit model for the active agent → persisted through saveAgentOverride
+  if (agentModelSelect) {
+    const picked = (Array.from(agentModelSelect.options).find((o) => o.value && o.value !== 'inherit' && o.value !== '__custom__') || {}).value;
+    setSelectValue(agentModelSelect, picked);
+    await flush(250);
+    const call = agentOverrideCalls[agentOverrideCalls.length - 1];
+    check('choosing a model saves an override for that role only', call?.role === 'explorer' && call?.override?.model === picked);
+    check('other agents keep inheriting the global model', agentConfigPayload().configs.generator.inherited === true);
+    check('the effective config reports the override', new RegExp(`Override → openai-compatible · ${String(picked).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(testid('agent-effective-config')?.textContent || ''));
+    check('the overridden role is flagged in the tab strip', /★/.test(testid('agent-role-explorer')?.textContent || ''));
+    check('the banner counts the active overrides', /1 override/i.test(testid('agent-engine-banner')?.textContent || ''));
+
+    const resetBtn = testid('agent-reset-override');
+    check('an override can be reset', !!resetBtn && !resetBtn.disabled);
+    click(resetBtn);
+    await flush(250);
+    const resetCall = agentOverrideCalls[agentOverrideCalls.length - 1];
+    check('reset restores Inherit Global Settings', resetCall?.override?.provider === 'inherit' && resetCall?.override?.model === 'inherit');
+    check('the agent is inheriting again', !/Override →/.test(testid('agent-effective-config')?.textContent || ''));
+  }
+
+  click(testid('agent-open-settings'));
+  await flush(250);
+  check('the banner button opens Settings', !!testid('ai-provider-select'));
 
   // Test Explorer — click a test to reveal implemented steps
   nav('Test Explorer'); await flush(250);

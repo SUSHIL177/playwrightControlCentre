@@ -292,6 +292,10 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return services.agents.saveContract(args[0], args[1], args[2]);
       case 'saveAgentConfig':
         return services.agents.saveRoleConfig(args[0]);
+      case 'getAgentConfigs':
+        return services.agents.getAgentConfigs();
+      case 'saveAgentOverride':
+        return services.agents.saveAgentOverride(args[0], args[1]);
       case 'runAgent':
         return services.agents.runSingle(args[0], hooks.emitEvent);
       case 'runAgentWorkflow':

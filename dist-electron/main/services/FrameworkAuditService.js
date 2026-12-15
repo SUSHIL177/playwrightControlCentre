@@ -10,7 +10,7 @@ const crypto_1 = __importDefault(require("crypto"));
 const db_1 = require("../database/db");
 const pathSecurity_1 = require("../utils/pathSecurity");
 const SettingsService_1 = require("./SettingsService");
-const AiProviderClient_1 = require("./AiProviderClient");
+const LlmClientService_1 = require("./LlmClientService");
 const aiProviders_1 = require("../../shared/aiProviders");
 /**
  * Framework & Code Quality Auditor — a full-framework review that runs on import
@@ -402,6 +402,8 @@ function applyDeductions(findings) {
 }
 class FrameworkAuditService {
     settingsService = new SettingsService_1.SettingsService();
+    /** Unified LLM client (global settings + encrypted credential). */
+    llm = new LlmClientService_1.LlmClientService(this.settingsService);
     /** Full audit — clears stale findings by replacing the persisted row wholesale. */
     async auditProject(projectId) {
         const db = (0, db_1.getDb)();
@@ -1559,11 +1561,12 @@ class FrameworkAuditService {
     }
     /* ── Optional AI enrichment (deterministic fallback always wins on error) ── */
     async queryLlm(prompt) {
-        const settings = this.settingsService.getSettings();
-        const apiKey = this.settingsService.getApiKey();
-        const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
-        // Shared router → honours the custom Base URL for any OpenAI-compatible gateway.
-        const result = await (0, AiProviderClient_1.chatCompletion)({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+        // Unified client → global provider/model/key and the custom Base URL for any gateway.
+        const result = await this.llm.callConfiguredLlm({
+            userPrompt: prompt,
+            json: true,
+            signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+        });
         return result.text;
     }
     /**

@@ -17,20 +17,25 @@ import {
   Workflow,
 } from 'lucide-react';
 import {
+  AgentConfigsPayload,
   AgentContract,
   AgentDecisionResult,
   AgentHubState,
   AgentProgressEvent,
   AgentProvider,
   AgentRole,
+  AgentResolvedConfig,
   AgentRunResult,
   ProjectConfig,
 } from '@shared/types';
+import { AI_PROVIDER_LABELS, canonicalAiProvider } from '@shared/aiProviders';
 
 interface AgentHubPageProps {
   project: ProjectConfig | null;
   isRunning?: boolean;
   onRefreshData?: () => Promise<void>;
+  /** Jump to Settings → AI Provider (the engine every agent inherits from). */
+  onOpenSettings?: () => void;
 }
 
 const ROLE_ORDER: AgentRole[] = ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'];
@@ -83,13 +88,19 @@ const statusTone = (status: AgentRunResult['status']): string => {
   }
 };
 
-export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData }) => {
+export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData, onOpenSettings }) => {
   const [state, setState] = useState<AgentHubState | null>(null);
   const [activeRole, setActiveRole] = useState<AgentRole>('explorer');
   const [contractDraft, setContractDraft] = useState('');
   const [contractDirty, setContractDirty] = useState(false);
   const [savingContract, setSavingContract] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  /** Global engine + resolved per-role configs (inheritance applied). */
+  const [agentConfigs, setAgentConfigs] = useState<AgentConfigsPayload | null>(null);
+  /** Models available for the override selector (fetched from the global gateway). */
+  const [overrideModels, setOverrideModels] = useState<string[]>([]);
+  /** True while a role's Model Override is set to a free-text value. */
+  const [customModelRole, setCustomModelRole] = useState<AgentRole | null>(null);
 
   const [mode, setMode] = useState<'single' | 'chain'>('single');
   const [singleRole, setSingleRole] = useState<AgentRole>('reviewer');
@@ -110,6 +121,14 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     try {
       const hub = await window.pwControlCenter.getAgentHub(project.id);
       setState(hub);
+      setAgentConfigs({ globalAi: hub.globalAi, configs: hub.configs });
+      // Model choices for the per-agent override selector come from the inherited gateway.
+      if (typeof window.pwControlCenter.listProviderModels === 'function' && hub.globalAi?.provider) {
+        window.pwControlCenter
+          .listProviderModels(hub.globalAi.provider, hub.globalAi.baseUrl)
+          .then((catalog) => setOverrideModels((catalog?.models || []).map((m) => m.id)))
+          .catch(() => setOverrideModels([]));
+      }
       const contract = hub.contracts.find((c) => c.role === activeRole) ?? hub.contracts[0];
       if (contract) {
         setActiveRole(contract.role);
@@ -146,6 +165,25 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     [state, activeRole]
   );
 
+  const activeConfig: AgentResolvedConfig | null = agentConfigs?.configs?.[activeRole] ?? null;
+
+  /** Model choices for the override selector: fetched catalogue + the global model + role defaults. */
+  const overrideModelOptions = useMemo(() => {
+    const globalModel = agentConfigs?.globalAi.model;
+    const suggested = FALLBACK_MODELS[canonicalAiProvider(agentConfigs?.globalAi.provider) as AgentProvider] ?? [];
+    const tier = activeConfig?.suggestedModel;
+    const stored = activeConfig?.override?.model;
+    return Array.from(
+      new Set([
+        ...(globalModel ? [globalModel] : []),
+        ...overrideModels,
+        ...(tier ? [tier] : []),
+        ...suggested,
+        ...(stored ? [stored] : []),
+      ])
+    ).filter(Boolean);
+  }, [agentConfigs, overrideModels, activeConfig]);
+
   const selectRole = (role: AgentRole) => {
     setActiveRole(role);
     const contract = state?.contracts.find((c) => c.role === role);
@@ -170,30 +208,33 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
-  const saveConfig = async (updates: { provider?: AgentProvider; model?: string; endpoint?: string }) => {
-    if (!activeContract) return;
+  /** Persist one agent's override. `'inherit'` resets that field to the global setting. */
+  const saveOverride = async (
+    role: AgentRole,
+    override: { provider?: AgentProvider | 'inherit'; model?: string; endpoint?: string }
+  ) => {
     setSavingConfig(true);
     setError(null);
     try {
-      const configs = await window.pwControlCenter.saveAgentConfig({
-        role: activeRole,
-        provider: updates.provider ?? activeContract.config.provider,
-        model: updates.model ?? activeContract.config.model,
-        endpoint: updates.endpoint ?? activeContract.config.endpoint ?? '',
-      });
+      const payload = await window.pwControlCenter.saveAgentOverride(role, override);
+      setAgentConfigs(payload);
       setState((prev) =>
         prev
           ? {
               ...prev,
-              contracts: prev.contracts.map((c) => ({
-                ...c,
-                config: configs[c.role] ?? c.config,
-              })),
+              globalAi: payload.globalAi,
+              configs: payload.configs,
+              contracts: prev.contracts.map((c) => {
+                const cfg: AgentResolvedConfig | undefined = payload.configs[c.role];
+                return cfg
+                  ? { ...c, config: { ...c.config, provider: cfg.provider, model: cfg.model, endpoint: cfg.endpoint } }
+                  : c;
+              }),
             }
           : prev
       );
     } catch (err: any) {
-      setError(err?.message || 'Saving the agent configuration failed.');
+      setError(err?.message || 'Saving the agent override failed.');
     } finally {
       setSavingConfig(false);
     }
@@ -320,6 +361,58 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
         </div>
       </div>
 
+      {/* ── Active AI Engine: every agent inherits this unless overridden ── */}
+      <div
+        data-testid="agent-engine-banner"
+        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10"
+      >
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="font-bold uppercase tracking-[0.16em] text-indigo-300 text-[10px]">Active AI Engine</span>
+          <span className="text-slate-300">Global Default:</span>
+          <code data-testid="agent-engine-provider" className="font-mono text-indigo-200">
+            {agentConfigs?.globalAi.provider ?? '—'}
+          </code>
+          <span className="text-slate-500">·</span>
+          <code data-testid="agent-engine-model" className="font-mono text-emerald-200">
+            {agentConfigs?.globalAi.model ?? '—'}
+          </code>
+          {agentConfigs?.globalAi.baseUrl && (
+            <span className="text-slate-500 truncate max-w-[260px]" title={agentConfigs.globalAi.baseUrl}>
+              @ {agentConfigs.globalAi.baseUrl}
+            </span>
+          )}
+          <span
+            className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+              agentConfigs?.globalAi.hasCredential
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : agentConfigs?.globalAi.provider === 'ollama'
+                  ? 'bg-sky-500/15 text-sky-300'
+                  : 'bg-amber-500/15 text-amber-300'
+            }`}
+          >
+            {agentConfigs?.globalAi.hasCredential
+              ? 'key stored'
+              : agentConfigs?.globalAi.provider === 'ollama'
+                ? 'local · no key'
+                : 'no key'}
+          </span>
+          {agentConfigs && Object.values(agentConfigs.configs).some((c) => !c.inherited) && (
+            <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-[9px] font-bold uppercase text-indigo-200">
+              {Object.values(agentConfigs.configs).filter((c) => !c.inherited).length} override(s)
+            </span>
+          )}
+        </div>
+        {onOpenSettings && (
+          <button
+            onClick={onOpenSettings}
+            data-testid="agent-open-settings"
+            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold"
+          >
+            Change in Settings →
+          </button>
+        )}
+      </div>
+
       {error && (
         <div className="px-4 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {error}
@@ -349,18 +442,29 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           <div className="flex flex-wrap gap-1.5">
             {ROLE_ORDER.map((role) => {
               const contract = state?.contracts.find((c) => c.role === role);
+              const cfg = agentConfigs?.configs[role];
               return (
                 <button
                   key={role}
                   onClick={() => selectRole(role)}
+                  data-testid={`agent-role-${role}`}
                   className={`px-2.5 py-1.5 rounded text-[11px] font-medium border ${
                     activeRole === role
                       ? 'bg-indigo-500/15 border-indigo-500 text-indigo-200'
                       : 'bg-slate-800 border-pw-border text-slate-300 hover:text-white'
                   }`}
-                  title={contract?.title ?? role}
+                  title={
+                    cfg && !cfg.inherited
+                      ? `${contract?.title ?? role} — override ${cfg.effectiveProvider}/${cfg.effectiveModel}`
+                      : `${contract?.title ?? role} — inherits the global engine`
+                  }
                 >
                   {role}
+                  <span
+                    className={`ml-1 text-[9px] ${cfg && !cfg.inherited ? 'text-amber-300' : 'text-slate-500'}`}
+                  >
+                    {cfg && !cfg.inherited ? '★' : '↺'}
+                  </span>
                 </button>
               );
             })}
@@ -368,37 +472,115 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
 
           {activeContract && (
             <>
-              <div className="flex flex-wrap items-end gap-2 text-[11px]">
+              <div className="flex flex-wrap items-end gap-2 text-[11px]" data-testid="agent-config-row">
                 <label className="space-y-1 text-slate-400">
                   Provider
                   <select
-                    value={activeContract.config.provider}
-                    onChange={(e) => saveConfig({ provider: e.target.value as AgentProvider })}
+                    value={activeConfig?.inherited || !activeConfig?.override.provider ? 'inherit' : activeConfig.override.provider}
+                    onChange={(e) => {
+                      const value = e.target.value as AgentProvider | 'inherit';
+                      void saveOverride(activeRole, {
+                        provider: value,
+                        // Switching provider without an explicit model keeps inheritance.
+                        model: activeConfig?.override.model || 'inherit',
+                      });
+                    }}
+                    data-testid="agent-provider-select"
                     className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white"
                   >
+                    <option value="inherit">Inherit Global Settings</option>
                     {PROVIDERS.map((p) => (
                       <option key={p} value={p}>
-                        {p}
+                        {AI_PROVIDER_LABELS[p]}
                       </option>
                     ))}
                   </select>
                 </label>
+
                 <label className="space-y-1 text-slate-400">
-                  Model
+                  Model Override
                   <select
-                    value={activeContract.config.model}
-                    onChange={(e) => saveConfig({ model: e.target.value })}
-                    className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white"
+                    value={
+                      activeConfig?.override.model
+                        ? overrideModelOptions.includes(activeConfig.override.model)
+                          ? activeConfig.override.model
+                          : '__custom__'
+                        : 'inherit'
+                    }
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      if (value === '__custom__') {
+                        setCustomModelRole(activeRole);
+                        return;
+                      }
+                      setCustomModelRole(null);
+                      void saveOverride(activeRole, {
+                        provider: activeConfig?.override.provider || 'inherit',
+                        model: value === 'inherit' ? 'inherit' : value,
+                      });
+                    }}
+                    data-testid="agent-model-override"
+                    className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white min-w-[220px]"
                   >
-                    {Array.from(new Set([activeContract.config.model, ...FALLBACK_MODELS[activeContract.config.provider]])).map((m) => (
+                    <option value="inherit">Inherit Global Settings</option>
+                    {overrideModelOptions.map((m) => (
                       <option key={m} value={m}>
                         {m}
+                        {m === agentConfigs?.globalAi.model ? ' · global' : m === activeConfig?.suggestedModel ? ' · suggested' : ''}
                       </option>
                     ))}
+                    {activeConfig?.override.model && !overrideModelOptions.includes(activeConfig.override.model) && (
+                      <option value="__custom__">{activeConfig.override.model} (custom)</option>
+                    )}
+                    <option value="__custom__">Custom model…</option>
                   </select>
                 </label>
-                <span className="text-[10px] text-slate-500 pb-1">
-                  fast models for explorer/triager · frontier models for generator/reviewer/healer
+
+                {(customModelRole === activeRole || (activeConfig?.override.model && !overrideModelOptions.includes(activeConfig.override.model))) && (
+                  <label className="space-y-1 text-slate-400">
+                    Custom model
+                    <input
+                      defaultValue={activeConfig?.override.model || ''}
+                      onBlur={(e) =>
+                        void saveOverride(activeRole, {
+                          provider: activeConfig?.override.provider || 'inherit',
+                          model: e.target.value.trim() || 'inherit',
+                        })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      }}
+                      placeholder="e.g. openrouter/free"
+                      spellCheck={false}
+                      data-testid="agent-model-custom"
+                      className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white font-mono w-56"
+                    />
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void saveOverride(activeRole, { provider: 'inherit', model: 'inherit' })
+                  }
+                  disabled={savingConfig || activeConfig?.inherited !== false}
+                  data-testid="agent-reset-override"
+                  title="Reset this agent to the global provider and model"
+                  className="px-2 py-1 rounded border border-pw-border bg-slate-800 text-[10px] text-slate-300 hover:text-white disabled:opacity-40"
+                >
+                  Reset to global
+                </button>
+
+                <span className="text-[10px] pb-1" data-testid="agent-effective-config">
+                  {activeConfig?.inherited ? (
+                    <span className="text-slate-500">
+                      Inherits {agentConfigs?.globalAi.provider} · {agentConfigs?.globalAi.model}
+                    </span>
+                  ) : (
+                    <span className="text-amber-300">
+                      Override → {activeConfig?.effectiveProvider} · {activeConfig?.effectiveModel}
+                    </span>
+                  )}
                 </span>
               </div>
 
