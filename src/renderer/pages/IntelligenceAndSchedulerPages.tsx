@@ -736,6 +736,31 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-pw-border bg-pw-navy/60 p-3" data-testid="ai-timeout-setting">
+          <label className="space-y-1 text-slate-300">
+            <span className="block font-semibold">LLM request timeout (seconds)</span>
+            <input
+              type="number"
+              min={1}
+              max={600}
+              step={1}
+              value={Math.round((settings.aiTimeoutMs || 180_000) / 1000)}
+              onChange={(event) => {
+                const seconds = Number(event.target.value);
+                setSettings((previous) => previous ? {
+                  ...previous,
+                  aiTimeoutMs: Math.max(1_000, Math.min(600_000, Math.floor((Number.isFinite(seconds) ? seconds : 180) * 1000))),
+                } : previous);
+              }}
+              data-testid="ai-timeout-seconds"
+              className="w-full bg-black/30 border border-pw-border rounded px-3 py-2 text-white"
+            />
+          </label>
+          <p className="self-end text-[10px] leading-relaxed text-slate-500">
+            Each attempt uses this budget (default 180 seconds). Timeouts and HTTP 429, 502, or 503 responses receive one automatic retry.
+          </p>
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={async () => {

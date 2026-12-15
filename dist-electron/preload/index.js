@@ -86,6 +86,7 @@ const controlCenterAPI = {
     /* ── PACC multi-agent orchestrator ── */
     getAgentHub: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HUB, projectId),
     saveAgentContract: (projectId, role, markdown) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
+    resetAgentContract: (projectId, role) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RESET_CONTRACT, projectId, role),
     saveAgentConfig: (config) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, config),
     /** Global engine + per-role resolved configs (inheritance applied). */
     getAgentConfigs: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_GET_CONFIGS),
@@ -93,6 +94,7 @@ const controlCenterAPI = {
     saveAgentOverride: (role, override) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_OVERRIDE, role, override),
     runAgent: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN, request),
     runAgentWorkflow: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, request),
+    abortAgentRun: (projectId, runId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_ABORT, projectId, runId),
     approveAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_APPROVE, request),
     rejectAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_REJECT, request),
     /** Copies a generated healing PDF or bundle to a user-selected path in Electron. */
@@ -104,6 +106,13 @@ const controlCenterAPI = {
         electron_1.ipcRenderer.on(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, listener);
         return () => {
             electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, listener);
+        };
+    },
+    onAgentStream: (cb) => {
+        const listener = (_, payload) => cb(payload);
+        electron_1.ipcRenderer.on(ipcChannels_1.IPC.AGENT_STREAM_EVENT, listener);
+        return () => {
+            electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.AGENT_STREAM_EVENT, listener);
         };
     },
     getFlakyTests: (projectId, minRuns) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.INTEL_FLAKY_TESTS, projectId, minRuns),

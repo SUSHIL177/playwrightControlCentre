@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Bot,
   Check,
   ChevronRight,
+  Clock,
   Download,
   ExternalLink,
   FileArchive,
@@ -15,9 +17,12 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Square,
+  Terminal,
   ThumbsDown,
   ThumbsUp,
   Workflow,
+  XCircle,
 } from 'lucide-react';
 import {
   AgentConfigsPayload,
@@ -26,7 +31,10 @@ import {
   AgentHealingCase,
   AgentHealingOutput,
   AgentHubState,
+  AgentMissionStageId,
+  AgentMissionStageSnapshot,
   AgentProgressEvent,
+  AgentStreamEvent,
   AgentProvider,
   AgentRole,
   AgentResolvedConfig,
@@ -83,13 +91,39 @@ const statusTone = (status: AgentRunResult['status']): string => {
     case 'awaiting_approval':
       return 'bg-sky-500/15 text-sky-300 border-sky-500/40';
     case 'rejected':
-      return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
     case 'failed':
       return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    case 'cancelled':
+      return 'bg-slate-700/60 text-slate-300 border-slate-500/50';
     case 'running':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
     default:
       return 'bg-slate-700/40 text-slate-300 border-pw-border';
+  }
+};
+
+const MISSION_STAGE_LABELS: Array<{ id: AgentMissionStageId; title: string }> = [
+  { id: 'inspect', title: 'Inspect latest batch & source' },
+  { id: 'diagnose', title: 'AI diagnosis & patch synthesis' },
+  { id: 'patch', title: 'Backup and patch' },
+  { id: 'validate', title: 'Isolated Playwright validation' },
+  { id: 'report', title: 'PDF / HTML reports' },
+];
+
+const durationLabel = (durationMs?: number): string => {
+  if (!Number.isFinite(durationMs)) return '—';
+  const ms = Math.max(0, Number(durationMs));
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+};
+
+const stageTone = (status: AgentMissionStageSnapshot['status']): string => {
+  switch (status) {
+    case 'completed': return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200';
+    case 'running': return 'border-amber-500/40 bg-amber-500/10 text-amber-200';
+    case 'failed': return 'border-rose-500/40 bg-rose-500/10 text-rose-200';
+    case 'cancelled': return 'border-slate-500/40 bg-slate-500/10 text-slate-300';
+    case 'skipped': return 'border-slate-600/40 bg-slate-800/50 text-slate-400';
+    default: return 'border-pw-border bg-black/20 text-slate-400';
   }
 };
 
@@ -177,6 +211,11 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
                 <div className={`text-[10px] font-semibold ${entry.validationStatus === 'PASSED' ? 'text-emerald-300' : rolledBack ? 'text-amber-300' : defect ? 'text-rose-300' : 'text-slate-400'}`} data-testid="healing-validation-status">
                   {validationText}
                 </div>
+                {!defect && entry.issueType && (
+                  <div className="inline-flex rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[9px] font-bold uppercase tracking-wide text-sky-200" data-testid="healing-automation-issue-type">
+                    Automation forensic category · {entry.issueType.replace(/_/g, ' ')}
+                  </div>
+                )}
                 <p className="text-[10px] text-slate-300"><span className="text-slate-500">Root cause:</span> {entry.rootCause}</p>
                 {defect ? (
                   <div className="rounded border border-rose-500/35 bg-rose-950/25 p-2 text-[10px] text-rose-200" data-testid="healing-application-defect">
@@ -230,12 +269,165 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
   );
 };
 
+interface AgentMissionControlProps {
+  runId: string;
+  run: AgentRunResult | null;
+  live: boolean;
+  elapsedMs: number;
+  provider: string;
+  model: string;
+  tokenCount: number;
+  stages: AgentMissionStageSnapshot[];
+  progress: AgentProgressEvent[];
+  streams: AgentStreamEvent[];
+  abortBusy: boolean;
+  onAbort: () => void;
+  actionBusy: 'pdf' | 'bundle' | 'html' | null;
+  notice: string;
+  onDownload: (kind: 'pdf' | 'bundle') => void;
+  onOpenHtml: (batchId: string) => void;
+}
+
+const AgentMissionControl: React.FC<AgentMissionControlProps> = ({
+  runId,
+  run,
+  live,
+  elapsedMs,
+  provider,
+  model,
+  tokenCount,
+  stages,
+  progress,
+  streams,
+  abortBusy,
+  onAbort,
+  actionBusy,
+  notice,
+  onDownload,
+  onOpenHtml,
+}) => {
+  const healerStep = run?.runId === runId ? run.steps.find((step) => step.role === 'healer') : null;
+  const healingOutput = healerStep && isAgentHealingOutput(healerStep.output) ? healerStep.output : null;
+  const healerStreams = streams.filter((event) => event.runId === runId && event.role === 'healer');
+  const currentAttempt = healerStreams.at(-1)?.attempt;
+  const currentAttemptStreams = healerStreams.filter((event) => event.attempt === currentAttempt);
+  const aiText = currentAttemptStreams.slice(-250).map((event) => event.chunk).join('');
+  const aiStatusLines = progress
+    .filter((event) => event.runId === runId && event.role === 'healer' && event.phase === 'response' && !event.outputStream)
+    .slice(-10);
+  const validationLines = progress
+    .filter((event) => event.runId === runId && event.stageId === 'validate')
+    .slice(-60);
+  const defects = healingOutput?.cases.filter((entry) => entry.classification === 'application_defect') ?? [];
+  const status = run?.runId === runId ? run.status : live ? 'running' : 'completed';
+
+  return (
+    <section className="bg-pw-panel border border-indigo-500/35 rounded-xl p-4 space-y-4" data-testid="agent-mission-control" data-run-id={runId}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Activity className="w-4 h-4 text-indigo-300" /> Mission Control
+          </h2>
+          <p className="mt-1 text-[10px] font-mono text-slate-500">{runId} · healer forensic run</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`px-2 py-1 rounded border text-[9px] uppercase font-bold ${statusTone(status)}`}>{status.replace(/_/g, ' ')}</span>
+          <span className="inline-flex items-center gap-1.5 rounded border border-pw-border bg-black/25 px-2.5 py-1 text-[10px] text-slate-200" data-testid="agent-mission-timer">
+            <Clock className="w-3 h-3 text-sky-300" /> {durationLabel(elapsedMs)} total
+          </span>
+          {live && (
+            <button
+              type="button"
+              onClick={onAbort}
+              disabled={abortBusy}
+              data-testid="agent-abort-run"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 text-[10px] font-bold text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
+            >
+              {abortBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3 h-3 fill-current" />}
+              {abortBusy ? 'Abort requested…' : 'Abort run'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2" data-testid="agent-mission-stepper">
+        {MISSION_STAGE_LABELS.map((stage, index) => {
+          const snapshot = stages.find((item) => item.id === stage.id) || { id: stage.id, status: 'pending' as const };
+          return (
+            <div key={stage.id} className={`min-w-0 rounded-lg border p-2.5 space-y-1.5 ${stageTone(snapshot.status)}`} data-testid={`agent-mission-stage-${stage.id}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[9px] uppercase tracking-wider opacity-70">Stage {index + 1}</span>
+                <span className="text-[9px] font-bold uppercase">{snapshot.status}</span>
+              </div>
+              <div className="text-[10px] leading-snug font-semibold">{stage.title}</div>
+              <div className="text-[9px] font-mono opacity-80">{durationLabel(snapshot.durationMs)}</div>
+              {snapshot.message && <div className="text-[9px] leading-snug opacity-80 line-clamp-2" title={snapshot.message}>{snapshot.message}</div>}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <section className="min-w-0 rounded-xl border border-sky-500/25 bg-black/25 overflow-hidden" data-testid="agent-live-ai-pane">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-pw-border bg-slate-900/60 px-3 py-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-sky-200 flex items-center gap-1.5"><Bot className="w-3.5 h-3.5" /> Live AI diagnosis</h3>
+            <div className="flex flex-wrap items-center gap-2 text-[9px] font-mono text-slate-400">
+              <span>{provider || 'provider pending'} / {model || 'model pending'}</span>
+              <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-200">~{tokenCount} tokens</span>
+            </div>
+          </div>
+          <pre className="max-h-72 min-h-44 overflow-auto whitespace-pre-wrap break-words p-3 text-[10px] leading-relaxed text-slate-200 font-mono" data-testid="agent-live-ai-output">
+            {aiText || aiStatusLines.map((event) => `› ${event.message}`).join('\n') || 'Waiting for model output…'}
+          </pre>
+          <div className="flex items-center gap-1.5 border-t border-pw-border px-3 py-1.5 text-[9px] text-slate-500">
+            <Clock className="w-3 h-3" /> stream elapsed {durationLabel(healerStreams.at(-1)?.elapsedMs)}
+          </div>
+        </section>
+
+        <section className="min-w-0 rounded-xl border border-amber-500/25 bg-black/25 overflow-hidden" data-testid="agent-live-validation-pane">
+          <div className="flex items-center justify-between gap-2 border-b border-pw-border bg-slate-900/60 px-3 py-2">
+            <h3 className="text-[10px] font-bold uppercase tracking-wider text-amber-200 flex items-center gap-1.5"><Terminal className="w-3.5 h-3.5" /> Playwright validation · stdout / stderr</h3>
+            {stages.find((stage) => stage.id === 'validate')?.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />}
+          </div>
+          <div className="max-h-72 min-h-44 overflow-auto p-2 space-y-1 font-mono text-[9px]" data-testid="agent-live-validation-output">
+            {validationLines.length ? validationLines.map((event, index) => (
+              <div key={`${event.timestamp}-${index}`} className="flex gap-2 whitespace-pre-wrap break-words">
+                <span className={event.outputStream === 'stderr' ? 'shrink-0 text-rose-300' : 'shrink-0 text-emerald-300'}>{event.outputStream ? `[${event.outputStream}]` : '›'}</span>
+                <span className="text-slate-300">{event.message}</span>
+              </div>
+            )) : <div className="p-2 text-slate-500">Waiting for isolated validation output…</div>}
+          </div>
+        </section>
+      </div>
+
+      {defects.length > 0 && (
+        <div className="rounded-lg border border-rose-500/45 bg-rose-950/30 p-3 space-y-1" data-testid="agent-mission-application-defects">
+          <div className="flex items-center gap-2 text-[11px] font-bold text-rose-200"><AlertTriangle className="w-4 h-4" /> Application-defect alert · no test code changed</div>
+          {defects.map((entry) => <div key={`${entry.specFile}-${entry.testTitle}`} className="text-[10px] text-rose-100">{entry.testTitle}: {entry.applicationDefectDetails || entry.rootCause}</div>)}
+        </div>
+      )}
+
+      {healingOutput && (
+        <HealingResultCard
+          output={healingOutput}
+          runId={runId}
+          actionBusy={actionBusy}
+          notice={notice}
+          onDownload={onDownload}
+          onOpenHtml={onOpenHtml}
+        />
+      )}
+    </section>
+  );
+};
+
 export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData, onOpenSettings }) => {
   const [state, setState] = useState<AgentHubState | null>(null);
   const [activeRole, setActiveRole] = useState<AgentRole>('explorer');
   const [contractDraft, setContractDraft] = useState('');
   const [contractDirty, setContractDirty] = useState(false);
   const [savingContract, setSavingContract] = useState(false);
+  const [resettingContract, setResettingContract] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   /** Global engine + resolved per-role configs (inheritance applied). */
   const [agentConfigs, setAgentConfigs] = useState<AgentConfigsPayload | null>(null);
@@ -251,6 +443,10 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   const [running, setRunning] = useState(false);
   const [run, setRun] = useState<AgentRunResult | null>(null);
   const [progress, setProgress] = useState<AgentProgressEvent[]>([]);
+  const [streamEvents, setStreamEvents] = useState<AgentStreamEvent[]>([]);
+  const [missionRunId, setMissionRunId] = useState<string | null>(null);
+  const [missionNow, setMissionNow] = useState(Date.now());
+  const [abortBusy, setAbortBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [deciding, setDeciding] = useState(false);
   const [decision, setDecision] = useState<AgentDecisionResult | null>(null);
@@ -278,7 +474,10 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
         setActiveRole(contract.role);
         if (!contractDirty) setContractDraft(contract.markdown);
       }
-      if (hub.runs[0] && !run) setRun(hub.runs[0]);
+      if (hub.runs[0] && !run) {
+        setRun(hub.runs[0]);
+        setMissionRunId(hub.runs[0].roles.includes('healer') ? hub.runs[0].runId : null);
+      }
     } catch (err: any) {
       setError(err?.message || 'Could not load the agent hub for this project.');
     }
@@ -293,16 +492,31 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     if (typeof window.pwControlCenter?.onAgentProgress !== 'function') return;
     const unsubscribe = window.pwControlCenter.onAgentProgress((event: AgentProgressEvent) => {
       if (!event) return;
-      setProgress((prev) => [...prev.slice(-299), event]);
+      setProgress((prev) => [...prev.slice(-499), event]);
+      if (event.role === 'healer' || event.stageId) setMissionRunId(event.runId);
     });
     return () => {
-      try {
-        unsubscribe?.();
-      } catch {
-        /* ignore */
-      }
+      try { unsubscribe?.(); } catch { /* ignore */ }
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof window.pwControlCenter?.onAgentStream !== 'function') return;
+    const unsubscribe = window.pwControlCenter.onAgentStream((event: AgentStreamEvent) => {
+      if (!event) return;
+      setStreamEvents((prev) => [...prev.slice(-499), event]);
+      if (event.role === 'healer') setMissionRunId(event.runId);
+    });
+    return () => {
+      try { unsubscribe?.(); } catch { /* ignore */ }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => setMissionNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [running]);
 
   const activeContract: AgentContract | null = useMemo(
     () => state?.contracts.find((c) => c.role === activeRole) ?? null,
@@ -352,6 +566,22 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
+  const resetHealerContract = async () => {
+    if (!project || activeRole !== 'healer') return;
+    setResettingContract(true);
+    setError(null);
+    try {
+      const reset = await window.pwControlCenter.resetAgentContract(project.id, 'healer');
+      setContractDraft(reset.markdown);
+      setContractDirty(false);
+      setState((prev) => prev ? { ...prev, contracts: prev.contracts.map((item) => item.role === 'healer' ? reset : item) } : prev);
+    } catch (err: any) {
+      setError(err?.message || 'Resetting the healer contract failed.');
+    } finally {
+      setResettingContract(false);
+    }
+  };
+
   /** Persist one agent's override. `'inherit'` resets that field to the global setting. */
   const saveOverride = async (
     role: AgentRole,
@@ -384,12 +614,29 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
+  const abortAgentRun = async () => {
+    if (!project || !missionRunId || !running) return;
+    setAbortBusy(true);
+    setError(null);
+    try {
+      const result = await window.pwControlCenter.abortAgentRun(project.id, missionRunId);
+      if (!result?.ok) setError(result?.message || 'No active run was found to abort.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not request cancellation.');
+    } finally {
+      setAbortBusy(false);
+    }
+  };
+
   const runAgent = async () => {
     if (!project) return;
     setRunning(true);
     setError(null);
     setDecision(null);
     setProgress([]);
+    setStreamEvents([]);
+    setMissionRunId(null);
+    setRun(null);
     setFeedback('');
     setActiveDiff(null);
     setHealingReportAction(null);
@@ -409,6 +656,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
               input: taskInput.trim() || 'Run the pipeline on the current state of this project.',
             });
       setRun(result);
+      setMissionRunId(result.roles.includes('healer') ? result.runId : null);
       setState((prev) => (prev ? { ...prev, runs: [result, ...prev.runs.filter((r) => r.runId !== result.runId)] } : prev));
       const firstDiff = result.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
       if (firstDiff >= 0) setActiveDiff({ stepIndex: firstDiff, fileIndex: 0 });
@@ -501,6 +749,40 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     run && activeDiff
       ? run.steps[activeDiff.stepIndex]?.fileChanges?.[activeDiff.fileIndex] ?? null
       : null;
+
+  const missionEvents = missionRunId ? progress.filter((event) => event.runId === missionRunId) : [];
+  const missionStreams = missionRunId ? streamEvents.filter((event) => event.runId === missionRunId && event.role === 'healer') : [];
+  const selectedMissionRun = run?.runId === missionRunId && run.roles.includes('healer') ? run : null;
+  const missionStart = selectedMissionRun?.startedAt || missionEvents[0]?.timestamp || missionStreams[0]?.timestamp;
+  const missionEnd = selectedMissionRun?.finishedAt || (!running ? missionEvents.at(-1)?.timestamp : undefined);
+  const missionElapsedMs = missionStart
+    ? Math.max(0, (missionEnd ? Date.parse(missionEnd) : missionNow) - Date.parse(missionStart))
+    : 0;
+  const missionStages: AgentMissionStageSnapshot[] = MISSION_STAGE_LABELS.map(({ id }) => {
+    const snapshots = selectedMissionRun?.missionStages || [];
+    const saved = snapshots.find((snapshot) => snapshot.id === id);
+    const events = missionEvents.filter((event) => event.stageId === id);
+    const stateEvent = [...events].reverse().find((event) => event.stageStatus);
+    const lastEvent = events.at(-1);
+    const status = stateEvent?.stageStatus || saved?.status || 'pending';
+    const startedAt = stateEvent?.stageStartedAt || saved?.startedAt;
+    const finishedAt = stateEvent?.stageFinishedAt || saved?.finishedAt;
+    const durationMs = stateEvent?.stageDurationMs ?? saved?.durationMs ?? (status === 'running' && startedAt ? Math.max(0, missionNow - Date.parse(startedAt)) : undefined);
+    return {
+      id,
+      status,
+      ...(startedAt ? { startedAt } : {}),
+      ...(finishedAt ? { finishedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(lastEvent?.message || saved?.message ? { message: lastEvent?.message || saved?.message } : {}),
+    };
+  });
+  const latestHealerStream = missionStreams.at(-1);
+  const healerStep = selectedMissionRun?.steps.find((step) => step.role === 'healer');
+  const healerConfig = agentConfigs?.configs?.healer;
+  const missionProvider = healerStep?.provider || latestHealerStream?.provider || healerConfig?.effectiveProvider || '';
+  const missionModel = healerStep?.model || latestHealerStream?.model || healerConfig?.effectiveModel || '';
+  const missionTokenCount = latestHealerStream?.tokenCount || 0;
 
   return (
     <div className="p-6 space-y-5">
@@ -603,6 +885,19 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
             </h2>
             <div className="flex items-center gap-2">
               {savingConfig && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+              {activeRole === 'healer' && (
+                <button
+                  type="button"
+                  onClick={() => void resetHealerContract()}
+                  disabled={resettingContract || savingContract}
+                  data-testid="agent-reset-healer-contract-v2"
+                  title="Replace this project’s healer markdown with the optimized forensic contract v2"
+                  className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-100 text-[11px] font-semibold flex items-center gap-1.5"
+                >
+                  {resettingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  Reset to Optimized v2 Contract
+                </button>
+              )}
               <button
                 onClick={saveContract}
                 disabled={savingContract || !contractDirty}
@@ -890,6 +1185,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                     key={r.runId}
                     onClick={() => {
                       setRun(r);
+                      setMissionRunId(r.roles.includes('healer') ? r.runId : null);
                       setDecision(null);
                       const firstDiff = r.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
                       setActiveDiff(firstDiff >= 0 ? { stepIndex: firstDiff, fileIndex: 0 } : null);
@@ -907,6 +1203,27 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           )}
         </section>
       </div>
+
+      {missionRunId && (
+        <AgentMissionControl
+          runId={missionRunId}
+          run={selectedMissionRun}
+          live={running}
+          elapsedMs={missionElapsedMs}
+          provider={missionProvider}
+          model={missionModel}
+          tokenCount={missionTokenCount}
+          stages={missionStages}
+          progress={progress}
+          streams={streamEvents}
+          abortBusy={abortBusy}
+          onAbort={() => void abortAgentRun()}
+          actionBusy={healingReportAction}
+          notice={healingReportNotice}
+          onDownload={(kind) => void downloadHealingReport(missionRunId, kind)}
+          onOpenHtml={(batchId) => void openHealingHtmlReport(batchId)}
+        />
+      )}
 
       {/* ── run detail ── */}
       {run && (
@@ -999,17 +1316,6 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
 
                 {step.summary && <p className="text-[11px] text-slate-300">{step.summary}</p>}
                 {step.error && <p className="text-[11px] text-rose-300">{step.error}</p>}
-
-                {step.role === 'healer' && isAgentHealingOutput(step.output) && (
-                  <HealingResultCard
-                    output={step.output}
-                    runId={run.runId}
-                    actionBusy={healingReportAction}
-                    notice={healingReportNotice}
-                    onDownload={(kind) => void downloadHealingReport(run.runId, kind)}
-                    onOpenHtml={(batchId) => void openHealingHtmlReport(batchId)}
-                  />
-                )}
 
                 {step.output !== undefined && step.output !== null && (
                   <details className="bg-black/40 border border-pw-border rounded p-2">

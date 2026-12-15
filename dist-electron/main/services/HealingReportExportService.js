@@ -279,13 +279,13 @@ class HealingReportExportService {
                 .map((entry) => {
                 const status = entry.validationStatus || 'NOT_RUN';
                 const duration = formatDuration(entry.validationDurationMs);
-                return `<tr><td>${escapeHtml(entry.testTitle)}</td><td>${escapeHtml(entry.targetFile)}</td><td><span class="badge ${status === 'PASSED' ? 'pass' : status === 'FAILED_ROLLED_BACK' ? 'fail' : 'pending'}">${escapeHtml(status)}</span></td><td>${escapeHtml(duration)}</td><td><pre>${escapeHtml(entry.validationLog || '')}</pre></td></tr>`;
+                return `<tr><td>${escapeHtml(entry.testTitle)}</td><td>${escapeHtml(entry.issueType || 'other')}</td><td>${escapeHtml(entry.targetFile)}</td><td><span class="badge ${status === 'PASSED' ? 'pass' : status === 'FAILED_ROLLED_BACK' ? 'fail' : 'pending'}">${escapeHtml(status)}</span></td><td>${escapeHtml(duration)}</td><td><pre>${escapeHtml(entry.validationLog || '')}</pre></td></tr>`;
             })
                 .join('')
-            : '<tr><td colspan="5" class="muted">No automation patch required validation.</td></tr>';
+            : '<tr><td colspan="6" class="muted">No automation patch required validation.</td></tr>';
         const diffs = cases
             .filter((entry) => entry.classification === 'automation_script_issue' && (entry.originalSnippet || entry.replacementSnippet))
-            .map((entry) => `<article class="diff"><h3>${escapeHtml(entry.testTitle)} · ${escapeHtml(entry.targetFile)}</h3><div class="columns"><div><h4>Before</h4><pre>${escapeHtml(entry.originalSnippet)}</pre></div><div><h4>After</h4><pre>${escapeHtml(entry.replacementSnippet)}</pre></div></div><p>${escapeHtml(entry.explanation)}</p></article>`)
+            .map((entry) => `<article class="diff"><h3>${escapeHtml(entry.testTitle)} · ${escapeHtml(entry.issueType || 'other')} · ${escapeHtml(entry.targetFile)}</h3><div class="columns"><div><h4>Before</h4><pre>${escapeHtml(entry.originalSnippet)}</pre></div><div><h4>After</h4><pre>${escapeHtml(entry.replacementSnippet)}</pre></div></div><p>${escapeHtml(entry.explanation)}</p></article>`)
             .join('') || '<p class="muted">No code replacement was proposed.</p>';
         const htmlLink = htmlReportAvailable
             ? `<a class="button" href="${escapeHtml(htmlReportHref)}">Open the interactive Playwright HTML report</a>`
@@ -319,7 +319,7 @@ a.button { display: inline-block; padding: 8px 11px; border-radius: 4px; backgro
 <table style="margin-top:8px"><tbody><tr><th>Started</th><td>${startedAt}</td><th>Finished</th><td>${endTime}</td></tr><tr><th>Status</th><td>${escapeHtml(batch.status || '—')}</td><th>Browsers</th><td>${escapeHtml(parseBrowsers(batch.browsers))}</td></tr><tr><th>Mode / environment</th><td colspan="3">${escapeHtml(batch.mode || '—')} / ${escapeHtml(batch.environment || '—')}</td></tr></tbody></table>
 <h2>Latest-Batch Failed Tests</h2><table><thead><tr><th>Test</th><th>Browser</th><th>Duration</th><th>Spec</th><th>Error / stack</th></tr></thead><tbody>${failedTestRows}</tbody></table>
 <h2>Application Defect Alerts</h2>${defects.map((entry) => `<div class="alert"><b>${escapeHtml(entry.testTitle)}</b> · ${escapeHtml(entry.specFile)}<br>${escapeHtml(entry.applicationDefectDetails || entry.rootCause)}</div>`).join('') || '<p class="muted">No application defects were identified.</p>'}
-<h2>Validation Run Results</h2><table><thead><tr><th>Test</th><th>Target</th><th>Validation</th><th>Duration</th><th>Validation log</th></tr></thead><tbody>${validationRows}</tbody></table>
+<h2>Validation Run Results</h2><table><thead><tr><th>Test</th><th>Forensic category</th><th>Target</th><th>Validation</th><th>Duration</th><th>Validation log</th></tr></thead><tbody>${validationRows}</tbody></table>
 <h2>Side-by-Side Code Replaced Diffs</h2>${diffs}
 <h2>Interactive Playwright Report</h2>${htmlLink}
 <div class="footer">Generated ${escapeHtml(new Date().toISOString())} · PACC agent run ${escapeHtml(request.agentRunId)}</div>
@@ -382,7 +382,7 @@ a.button { display: inline-block; padding: 8px 11px; border-radius: 4px; backgro
         lines.push('', 'VALIDATION RUN RESULTS');
         const automation = output.cases.filter((entry) => entry.classification === 'automation_script_issue');
         lines.push(...(automation.length ? automation.flatMap((entry) => [
-            `${entry.testTitle} | ${entry.targetFile} | ${entry.validationStatus || 'NOT_RUN'} | ${formatDuration(entry.validationDurationMs)}`,
+            `${entry.testTitle} | ${entry.issueType || 'other'} | ${entry.targetFile} | ${entry.validationStatus || 'NOT_RUN'} | ${formatDuration(entry.validationDurationMs)}`,
             ...(entry.validationLog ? [entry.validationLog] : []),
         ]) : ['No automation patch required validation.']));
         lines.push('', 'SIDE-BY-SIDE CODE REPLACED DIFFS');

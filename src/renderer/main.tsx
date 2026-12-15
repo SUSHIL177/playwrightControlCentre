@@ -261,11 +261,13 @@ if (!window.pwControlCenter) {
     flowApplyChanges: (req: any) => rpc('flowApplyChanges', req),
     getAgentHub: (id: string) => rpc('getAgentHub', id),
     saveAgentContract: (id: string, role: string, md: string) => rpc('saveAgentContract', id, role, md),
+    resetAgentContract: (id: string, role: string) => rpc('resetAgentContract', id, role),
     saveAgentConfig: (cfg: any) => rpc('saveAgentConfig', cfg),
     getAgentConfigs: () => rpc('getAgentConfigs'),
     saveAgentOverride: (role: string, override: any) => rpc('saveAgentOverride', role, override),
     runAgent: (req: any) => rpc('runAgent', req),
     runAgentWorkflow: (req: any) => rpc('runAgentWorkflow', req),
+    abortAgentRun: (projectId: string, runId: string) => rpc('abortAgentRun', projectId, runId),
     approveAgentRun: (req: any) => rpc('approveAgentRun', req),
     rejectAgentRun: (req: any) => rpc('rejectAgentRun', req),
     downloadHealingReport: async (agentRunId: string, kind: 'pdf' | 'bundle') => {
@@ -285,6 +287,7 @@ if (!window.pwControlCenter) {
       return true;
     },
     onAgentProgress: (cb: any) => subscribe('agent:progress-event', cb),
+    onAgentStream: (cb: any) => subscribe('agent:stream-event', cb),
     getCrossBrowserMatrix: (id: string) => rpc('getCrossBrowserMatrix', id),
     getTestSteps: (id: string, testId: string) => rpc('getTestSteps', id, testId),
     runFrameworkAudit: (id: string) => rpc('runFrameworkAudit', id),

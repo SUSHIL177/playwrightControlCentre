@@ -37,6 +37,8 @@ export interface ChatCompletionRequest {
   /** Ask for a strict JSON object when the provider supports it. */
   json?: boolean;
   signal?: AbortSignal;
+  /** When supplied, request SSE and forward each text delta as it arrives. */
+  onTokenChunk?: (chunk: string) => void;
 }
 
 export interface ChatCompletionResult {
@@ -49,6 +51,8 @@ export interface ChatCompletionResult {
   baseUrl: string;
   status: number;
   latencyMs: number;
+  /** Completion token count when exposed by the provider's streaming usage frame. */
+  completionTokens?: number;
   /** Why the message is empty, when the provider returned 200 with no text. */
   finishReason?: string;
 }
@@ -93,6 +97,59 @@ async function readBody(resp: Response): Promise<string> {
   return '';
 }
 
+/** Consume data-only SSE frames from OpenAI-compatible and Gemini streaming endpoints. */
+async function forEachSseData(resp: Response, onData: (data: string) => boolean | void): Promise<void> {
+  const reader = resp.body?.getReader();
+  const dispatchFrame = (frame: string): boolean => {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (!data) return true;
+    return onData(data) !== false;
+  };
+
+  if (!reader) {
+    const body = await readBody(resp);
+    if (!body) return;
+    // Streaming-capable providers should return SSE, but tolerate gateways/test doubles that
+    // reply with one regular JSON completion despite the `stream: true` request.
+    const normalized = body.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (normalized.includes('data:')) {
+      for (const frame of normalized.split('\n\n')) if (!dispatchFrame(frame)) break;
+    } else {
+      onData(body);
+    }
+    return;
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let keepReading = true;
+  try {
+    while (keepReading) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      const frames = normalized.split('\n\n');
+      buffer = frames.pop() || '';
+      for (const frame of frames) {
+        if (!dispatchFrame(frame)) {
+          keepReading = false;
+          break;
+        }
+      }
+      if (done) {
+        if (buffer.trim()) dispatchFrame(buffer);
+        break;
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* stream already released */ }
+  }
+}
+
 function authHeaders(apiKey: string | null): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -120,10 +177,14 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
   }
 
   if (endpoint.provider === 'gemini') {
-    const url = `${geminiGenerateUrl(endpoint.model)}?key=${encodeURIComponent(apiKey || '')}`;
+    const streaming = typeof request.onTokenChunk === 'function';
+    const baseUrl = geminiGenerateUrl(endpoint.model);
+    const url = streaming
+      ? `${baseUrl.replace(/:generateContent$/, ':streamGenerateContent')}?alt=sse&key=${encodeURIComponent(apiKey || '')}`
+      : `${baseUrl}?key=${encodeURIComponent(apiKey || '')}`;
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(streaming ? { Accept: 'text/event-stream' } : {}) },
       signal: request.signal,
       body: JSON.stringify({
         ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
@@ -135,28 +196,51 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
         },
       }),
     });
-    const body = await readBody(resp);
     if (!resp.ok) {
+      const body = await readBody(resp);
       throw new AiProviderError(`Gemini HTTP ${resp.status}: ${providerErrorMessage(body)}`, resp.status, endpoint.provider);
     }
-    let data: any = null;
-    try {
-      data = JSON.parse(body);
-    } catch {
-      throw new AiProviderError('Gemini returned a response that is not JSON.', resp.status, endpoint.provider);
+
+    let text = '';
+    let finishReason: string | undefined;
+    if (streaming) {
+      await forEachSseData(resp, (frame) => {
+        if (frame.trim() === '[DONE]') return false;
+        let data: any;
+        try { data = JSON.parse(frame); } catch { return; }
+        const chunk = (data?.candidates?.[0]?.content?.parts ?? [])
+          .map((part: any) => part?.text)
+          .filter(Boolean)
+          .join('');
+        if (chunk) {
+          text += chunk;
+          request.onTokenChunk?.(chunk);
+        }
+        if (typeof data?.candidates?.[0]?.finishReason === 'string') finishReason = data.candidates[0].finishReason;
+      });
+    } else {
+      const body = await readBody(resp);
+      let data: any = null;
+      try {
+        data = JSON.parse(body);
+      } catch {
+        throw new AiProviderError('Gemini returned a response that is not JSON.', resp.status, endpoint.provider);
+      }
+      text = (data?.candidates?.[0]?.content?.parts ?? [])
+        .map((part: any) => part?.text)
+        .filter(Boolean)
+        .join('');
+      finishReason = typeof data?.candidates?.[0]?.finishReason === 'string' ? data.candidates[0].finishReason : undefined;
     }
-    const text = (data?.candidates?.[0]?.content?.parts ?? [])
-      .map((part: any) => part?.text)
-      .filter(Boolean)
-      .join('');
-    if (!text) throw new AiProviderError('Gemini returned an empty response.', resp.status, endpoint.provider);
+    if (!text.trim()) throw new AiProviderError('Gemini returned an empty response.', resp.status, endpoint.provider);
     return {
-      text,
+      text: text.trim(),
       provider: endpoint.provider,
       model: endpoint.model,
       baseUrl: endpoint.baseUrl,
       status: resp.status,
       latencyMs: Date.now() - startedAt,
+      ...(finishReason ? { finishReason } : {}),
     };
   }
 
@@ -166,9 +250,10 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
   if (system) messages.push({ role: 'system', content: system });
   messages.push({ role: 'user', content: user });
 
+  const streaming = typeof request.onTokenChunk === 'function';
   const resp = await fetch(url, {
     method: 'POST',
-    headers: authHeaders(apiKey),
+    headers: { ...authHeaders(apiKey), ...(streaming ? { Accept: 'text/event-stream' } : {}) },
     signal: request.signal,
     body: JSON.stringify({
       model: endpoint.model,
@@ -176,14 +261,101 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
       messages,
       ...(maxTokens ? { max_tokens: maxTokens } : {}),
       ...(json ? { response_format: { type: 'json_object' } } : {}),
+      ...(streaming ? { stream: true, stream_options: { include_usage: true } } : {}),
     }),
   });
-  const body = await readBody(resp);
   if (!resp.ok) {
+    const body = await readBody(resp);
     const label =
       endpoint.provider === 'ollama' ? 'Ollama' : `AI gateway (${normalizeBaseUrl(endpoint.baseUrl)})`;
     throw new AiProviderError(`${label} HTTP ${resp.status}: ${providerErrorMessage(body)}`, resp.status, endpoint.provider);
   }
+
+  if (streaming && /application\/json/i.test(resp.headers?.get?.('content-type') || '')) {
+    const body = await readBody(resp);
+    let data: any;
+    try { data = JSON.parse(body); } catch {
+      throw new AiProviderError(`${normalizeBaseUrl(endpoint.baseUrl)} returned invalid JSON for a non-SSE streaming request.`, resp.status, endpoint.provider);
+    }
+    const inBandError = data?.error?.message || data?.error?.type || data?.message;
+    if (inBandError && !data?.choices?.length) {
+      throw new AiProviderError(`${normalizeBaseUrl(endpoint.baseUrl)} returned HTTP ${resp.status} with an error body: ${shorten(String(inBandError), 400)}`, resp.status, endpoint.provider);
+    }
+    const choice = data?.choices?.[0];
+    const message = choice?.message ?? {};
+    const text = String(message?.content || message?.reasoning || message?.reasoning_content || choice?.text || '').trim();
+    if (!text) throw new AiProviderError(`${normalizeBaseUrl(endpoint.baseUrl)} returned an empty non-SSE completion.`, resp.status, endpoint.provider);
+    request.onTokenChunk?.(text);
+    const resolvedModel = typeof data?.model === 'string' && data.model ? data.model : endpoint.model;
+    const completionTokens = Number(data?.usage?.completion_tokens);
+    return {
+      text,
+      provider: endpoint.provider,
+      model: resolvedModel,
+      resolvedModel,
+      baseUrl: normalizeBaseUrl(endpoint.baseUrl),
+      status: resp.status,
+      latencyMs: Date.now() - startedAt,
+      ...(Number.isFinite(completionTokens) ? { completionTokens } : {}),
+      ...(typeof choice?.finish_reason === 'string' ? { finishReason: choice.finish_reason } : {}),
+    };
+  }
+
+  if (streaming) {
+    let text = '';
+    let resolvedModel = endpoint.model;
+    let finishReason: string | undefined;
+    let completionTokens: number | undefined;
+    await forEachSseData(resp, (frame) => {
+      if (frame.trim() === '[DONE]') return false;
+      let data: any;
+      try { data = JSON.parse(frame); } catch { return; }
+      const inBandError = data?.error?.message || data?.error?.type;
+      if (inBandError) {
+        throw new AiProviderError(
+          `${normalizeBaseUrl(endpoint.baseUrl)} returned an error in its SSE stream: ${shorten(String(inBandError), 400)}`,
+          Number(data?.error?.status) || undefined,
+          endpoint.provider
+        );
+      }
+      if (typeof data?.model === 'string' && data.model) resolvedModel = data.model;
+      const choice = data?.choices?.[0];
+      const delta = choice?.delta ?? {};
+      const content = delta?.content;
+      const chunk = typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? content.map((part: any) => typeof part?.text === 'string' ? part.text : '').join('')
+          : String(delta?.reasoning || delta?.reasoning_content || choice?.text || '');
+      if (chunk) {
+        text += chunk;
+        request.onTokenChunk?.(chunk);
+      }
+      if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
+      const usage = Number(data?.usage?.completion_tokens);
+      if (Number.isFinite(usage) && usage >= 0) completionTokens = usage;
+    });
+    if (!text.trim()) {
+      throw new AiProviderError(
+        `${normalizeBaseUrl(endpoint.baseUrl)} answered HTTP ${resp.status} for ${resolvedModel} but the SSE stream contained no text.`,
+        resp.status,
+        endpoint.provider
+      );
+    }
+    return {
+      text: text.trim(),
+      provider: endpoint.provider,
+      model: resolvedModel,
+      resolvedModel,
+      baseUrl: normalizeBaseUrl(endpoint.baseUrl),
+      status: resp.status,
+      latencyMs: Date.now() - startedAt,
+      ...(completionTokens !== undefined ? { completionTokens } : {}),
+      ...(finishReason ? { finishReason } : {}),
+    };
+  }
+
+  const body = await readBody(resp);
   let data: any = null;
   try {
     data = JSON.parse(body);

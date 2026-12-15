@@ -33,6 +33,7 @@ const check = (name, cond) => {
 };
 
 const requests = [];
+const retryCounts = new Map();
 
 function startGateway() {
   return new Promise((resolve) => {
@@ -59,6 +60,36 @@ function startGateway() {
           res.writeHead(status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
         };
+
+        if (/^\/retry-(429|502|503)\//.test(req.url)) {
+          const status = Number(req.url.match(/^\/retry-(429|502|503)\//)?.[1]);
+          const count = (retryCounts.get(req.url) || 0) + 1;
+          retryCounts.set(req.url, count);
+          if (count === 1) return json(status, { error: { message: `retryable HTTP ${status}` } });
+          return json(200, { model: parsed.model, choices: [{ message: { content: `recovered-${status}` }, finish_reason: 'stop' }] });
+        }
+        if (req.url.startsWith('/slow-timeout/')) {
+          const count = (retryCounts.get(req.url) || 0) + 1;
+          retryCounts.set(req.url, count);
+          if (count === 1) {
+            setTimeout(() => {
+              if (!res.destroyed) json(200, { model: parsed.model, choices: [{ message: { content: 'late-first-attempt' }, finish_reason: 'stop' }] });
+            }, 1_500);
+            return;
+          }
+          return json(200, { model: parsed.model, choices: [{ message: { content: 'timeout-recovered' }, finish_reason: 'stop' }] });
+        }
+        if (req.url.startsWith('/stream/')) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          res.write(`data: ${JSON.stringify({ model: 'served-stream-model', choices: [{ delta: { content: 'hel' } }] })}\n\n`);
+          setTimeout(() => {
+            if (res.destroyed) return;
+            res.write(`data: ${JSON.stringify({ model: 'served-stream-model', choices: [{ delta: { content: 'lo' } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ model: 'served-stream-model', choices: [], usage: { completion_tokens: 2 } })}\n\n`);
+            res.end('data: [DONE]\n\n');
+          }, 10);
+          return;
+        }
 
         // ── model catalogues ──────────────────────────────────────────────
         if (req.method === 'GET' && /\/v1\/models$/.test(req.url)) {
@@ -132,7 +163,10 @@ function startGateway() {
 
   const settingsService = new SettingsService();
   const baseSettings = settingsService.getSettings();
+  const { LlmClientService } = require(`${root}/main/services/LlmClientService.js`);
+  const llm = new LlmClientService(settingsService);
   const withAi = (patch) => ({ ...baseSettings, ai: { ...baseSettings.ai, ...patch } });
+  check('new installs default LLM attempts to 180 seconds', baseSettings.aiTimeoutMs === 180_000);
 
   /* ── 1. catalogue & labels ────────────────────────────────────────────── */
   check('provider dropdown offers Gemini', AI_PROVIDER_LABELS.gemini === 'Google Gemini API');
@@ -164,6 +198,8 @@ function startGateway() {
   check('saveSettings persists the Base URL with trailing slashes removed', saved.ai.baseUrl === `${base}/v1`);
   check('saveSettings mirrors the Base URL into AppSettings.aiBaseUrl', saved.aiBaseUrl === `${base}/v1`);
   check('provider id stays canonical after a round-trip', saved.ai.provider === 'openai-compatible');
+  const timeoutSaved = settingsService.saveSettings({ ...saved, aiTimeoutMs: 240_000 });
+  check('settings.aiTimeoutMs persists and round-trips', timeoutSaved.aiTimeoutMs === 240_000);
 
   const dbFile = path.join(WORK, 'data', 'data', DB_FILE_NAME);
   check(`the database file is named ${DB_FILE_NAME}`, DB_FILE_NAME === 'control-center.db' && fs.existsSync(dbFile));
@@ -237,7 +273,37 @@ function startGateway() {
   });
   check('chatCompletion accepts message.reasoning when content is empty', reasoningChat.text === 'internal chain of thought' && reasoningChat.resolvedModel === 'meta-llama/llama-3.3-70b-instruct');
 
-  /* ── 7. token-limit exhaustion is explained ───────────────────────────── */
+  /* ── 7. configurable attempt timeout, one retry, and SSE deltas ───────── */
+  for (const status of [429, 502, 503]) {
+    const basePath = `/retry-${status}/v1`;
+    const baseUrl = `${base}${basePath}`;
+    retryCounts.clear();
+    const current = settingsService.getSettings();
+    settingsService.saveSettings({ ...current, aiTimeoutMs: 5_000, ai: { ...current.ai, provider: 'openai-compatible', model: 'openrouter/free', baseUrl, endpoint: baseUrl } });
+    const retries = [];
+    const retried = await llm.callConfiguredLlm({ userPrompt: 'retry me', onRetry: (detail) => retries.push(detail) });
+    const key = `${basePath}/chat/completions`;
+    check(`HTTP ${status} receives exactly one automatic retry`, retried.text === `recovered-${status}` && retryCounts.get(key) === 2 && retries.length === 1 && retries[0].status === status);
+  }
+
+  retryCounts.clear();
+  const currentTimeoutSettings = settingsService.getSettings();
+  settingsService.saveSettings({ ...currentTimeoutSettings, aiTimeoutMs: 1_000, ai: { ...currentTimeoutSettings.ai, provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/slow-timeout/v1`, endpoint: `${base}/slow-timeout/v1` } });
+  const timeoutRetries = [];
+  const timedRecovery = await llm.callConfiguredLlm({ userPrompt: 'slow once', onRetry: (detail) => timeoutRetries.push(detail) });
+  check('settings.aiTimeoutMs aborts a slow attempt and retries it once', timedRecovery.text === 'timeout-recovered' && retryCounts.get('/slow-timeout/v1/chat/completions') === 2 && timeoutRetries.length === 1 && timeoutRetries[0].timeout);
+
+  const streamSettings = settingsService.getSettings();
+  settingsService.saveSettings({ ...streamSettings, aiTimeoutMs: 5_000, ai: { ...streamSettings.ai, provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/stream/v1`, endpoint: `${base}/stream/v1` } });
+  const streamedChunks = [];
+  const streamed = await llm.callConfiguredLlm({
+    userPrompt: 'stream me',
+    onTokenChunk: (chunk, meta) => streamedChunks.push({ chunk, attempt: meta.attempt }),
+  });
+  check('onTokenChunk opts in to SSE and forwards incremental text', streamed.text === 'hello' && streamedChunks.map((item) => item.chunk).join('') === 'hello' && streamedChunks.every((item) => item.attempt === 1));
+  check('streamed usage/model metadata is returned', streamed.completionTokens === 2 && streamed.resolvedModel === 'served-stream-model' && requests.some((request) => request.url === '/stream/v1/chat/completions' && request.body.stream === true));
+
+  /* ── 8. token-limit exhaustion is explained ───────────────────────────── */
   const empty = await testAiConnection({ ...settingsService.getSettings().ai, baseUrl: `${base}/empty/v1` }, 'sk-local-test-key');
   check('an empty completion at the token limit is explained', empty.ok === false && /token limit/.test(empty.message));
 

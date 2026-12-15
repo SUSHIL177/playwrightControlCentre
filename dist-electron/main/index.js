@@ -363,9 +363,9 @@ function registerIpcHandlers() {
         return flowEngine.applyChanges(request);
     });
     /* ── PACC multi-agent orchestrator ────────────────────────────────────── */
-    const emitAgentEvent = (event, payload) => {
+    const emitAgentEvent = (event, channel, payload) => {
         try {
-            event.sender.send(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, payload);
+            event.sender.send(channel === 'agent:stream-event' ? ipcChannels_1.IPC.AGENT_STREAM_EVENT : ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, payload);
         }
         catch {
             /* renderer gone */
@@ -377,6 +377,9 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, (_, projectId, role, markdown) => {
         return agentOrchestrator.saveContract(projectId, role, markdown);
     });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RESET_CONTRACT, (_, projectId, role) => {
+        return agentOrchestrator.resetContract(projectId, role);
+    });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, (_, config) => {
         return agentOrchestrator.saveRoleConfig(config);
     });
@@ -384,13 +387,14 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_GET_CONFIGS, () => agentOrchestrator.getAgentConfigs());
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_OVERRIDE, (_, role, override) => agentOrchestrator.saveAgentOverride(role, override));
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RUN, (event, request) => {
-        return agentOrchestrator.runSingle(request, (_channel, payload) => emitAgentEvent(event, payload));
+        return agentOrchestrator.runSingle(request, (channel, payload) => emitAgentEvent(event, channel, payload));
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, (event, request) => {
-        return agentOrchestrator.runWorkflow(request, (_channel, payload) => emitAgentEvent(event, payload));
+        return agentOrchestrator.runWorkflow(request, (channel, payload) => emitAgentEvent(event, channel, payload));
     });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_ABORT, (_, projectId, runId) => agentOrchestrator.abortRun(projectId, runId));
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_APPROVE, (event, request) => {
-        return agentOrchestrator.approve(request, (_channel, payload) => emitAgentEvent(event, payload));
+        return agentOrchestrator.approve(request, (_channel, payload) => emitAgentEvent(event, 'agent:progress-event', payload));
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_REJECT, (_, request) => {
         return agentOrchestrator.reject(request);

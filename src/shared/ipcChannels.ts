@@ -98,6 +98,8 @@ export const IPC = {
   AGENT_SAVE_OVERRIDE: 'agent:save-override',
   AGENT_RUN: 'agent:run',
   AGENT_RUN_WORKFLOW: 'agent:run-workflow',
+  AGENT_ABORT: 'agent:abort',
+  AGENT_RESET_CONTRACT: 'agent:reset-contract',
   AGENT_APPROVE: 'agent:approve',
   AGENT_REJECT: 'agent:reject',
   /** Copy a generated healer PDF or PDF+HTML ZIP to a user-selected download location. */
@@ -105,6 +107,7 @@ export const IPC = {
   /** Open the latest execution HTML report associated with the healer result. */
   AGENT_HEALING_OPEN_HTML: 'agent:healing-open-html',
   AGENT_PROGRESS_EVENT: 'agent:progress-event',
+  AGENT_STREAM_EVENT: 'agent:stream-event',
 
   // Public HTTPS tunnel (Cloudflare quick tunnel / ngrok) for the 17890 bridge.
   SHARE_START: 'share:start',
