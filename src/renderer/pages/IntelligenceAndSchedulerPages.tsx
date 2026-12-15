@@ -1,7 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarPlus, Trash2, KeyRound, Save } from 'lucide-react';
-import { AppSettings, FlakyTestMetric, ProjectConfig, ScheduleConfig } from '@shared/types';
+import { AlertTriangle, CalendarPlus, CheckCircle2, KeyRound, Loader2, PlugZap, Save, Trash2 } from 'lucide-react';
+import {
+  AIProviderId,
+  AiConnectionTest,
+  AppSettings,
+  FlakyTestMetric,
+  ProjectConfig,
+  ScheduleConfig,
+} from '@shared/types';
 import { formatMinutes } from '@shared/format';
+import {
+  AI_BASE_URL_PRESETS,
+  AI_PROVIDER_LABELS,
+  DEFAULT_AI_BASE_URLS,
+  DEFAULT_AI_MODELS,
+  normalizeBaseUrl,
+} from '@shared/aiProviders';
 
 export const FlakyAndPerformancePage: React.FC<{
   mode: 'flaky' | 'cross-browser';
@@ -259,6 +273,9 @@ export const SettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [testResult, setTestResult] = useState<AiConnectionTest | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -278,14 +295,81 @@ export const SettingsPage: React.FC = () => {
 
   if (!settings) return null;
 
+  const patchAi = (patch: Partial<AppSettings['ai']>) => {
+    setSettings((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
+    setSavedNotice(false);
+  };
+
+  const selectProvider = (provider: AIProviderId) => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      // Switching provider pre-fills that provider's canonical Base URL instead of leaving a
+      // stale gateway (e.g. an OpenRouter URL) behind for Ollama.
+      const currentBase = normalizeBaseUrl(prev.ai.baseUrl);
+      // Known gateway URLs (built-in defaults + presets) are swapped for the new provider's
+      // default; a user-typed custom endpoint is always preserved.
+      const knownUrls = new Set(
+        [...Object.values(DEFAULT_AI_BASE_URLS), ...AI_BASE_URL_PRESETS.map((preset) => preset.baseUrl)]
+          .map(normalizeBaseUrl)
+          .filter(Boolean)
+      );
+      const looksLikeDefault = !currentBase || knownUrls.has(currentBase);
+      const nextBase = looksLikeDefault ? DEFAULT_AI_BASE_URLS[provider] : currentBase;
+      const nextModel =
+        !prev.ai.model || Object.values(DEFAULT_AI_MODELS).includes(prev.ai.model.trim())
+          ? DEFAULT_AI_MODELS[provider]
+          : prev.ai.model;
+      return {
+        ...prev,
+        ai: { ...prev.ai, provider, baseUrl: nextBase, model: nextModel },
+      };
+    });
+    setSavedNotice(false);
+    setTestResult(null);
+  };
+
+  const persist = async (): Promise<AppSettings | null> => {
+    const updated = await window.pwControlCenter.saveSettings(settings);
+    setSettings(updated);
+    setSavedNotice(true);
+    return updated;
+  };
+
+  const handleTestConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    setActionError(null);
+    try {
+      // Test exactly what the user sees: store a freshly typed key, then save the form so the
+      // backend probes the same provider/model/Base URL that is on screen.
+      if (apiKeyInput.trim()) {
+        const updated = await window.pwControlCenter.saveApiKey(apiKeyInput);
+        setSettings((prev) => (prev ? { ...prev, ai: { ...prev.ai, apiKeyConfigured: updated.ai.apiKeyConfigured } } : prev));
+        setApiKeyInput('');
+      }
+      await window.pwControlCenter.saveSettings(settings);
+      const result = await window.pwControlCenter.testAiConnection();
+      setTestResult(result);
+    } catch (err: any) {
+      setActionError(err?.message || 'Connection test failed.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const isOpenAiDialect = settings.ai.provider === 'openai-compatible' || settings.ai.provider === 'ollama';
+  const isOffline = settings.ai.provider === 'heuristic_offline';
+
   return (
     <div className="p-6 space-y-6 max-w-3xl">
-      <h1 className="text-xl font-bold text-white">Application & AI Provider Settings</h1>
+      <h1 className="text-xl font-bold text-white">Application &amp; AI Provider Settings</h1>
 
       <div className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4 text-xs">
-        <h2 className="text-sm font-semibold text-sky-400">AI Failure Intelligence & Self-Healing Provider</h2>
+        <h2 className="text-sm font-semibold text-sky-400">AI Failure Intelligence &amp; Self-Healing Provider</h2>
         <p className="text-slate-400">
-          Credentials are encrypted using Windows DPAPI via Electron safeStorage. Core test execution and reporting work offline without an API key.
+          Credentials are encrypted using Windows DPAPI via Electron safeStorage. Core test execution and reporting work offline
+          without an API key. Any OpenAI-compatible gateway (OpenRouter, Groq, NVIDIA NIM, Mistral, GitHub Models, a self-hosted
+          LiteLLM/vLLM proxy) works — just set its Base URL.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -293,15 +377,15 @@ export const SettingsPage: React.FC = () => {
             <label className="block text-slate-400 mb-1">AI Provider</label>
             <select
               value={settings.ai.provider}
-              onChange={(e) =>
-                setSettings({ ...settings, ai: { ...settings.ai, provider: e.target.value as any } })
-              }
+              onChange={(e) => selectProvider(e.target.value as AIProviderId)}
+              data-testid="ai-provider-select"
               className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white"
             >
-              <option value="heuristic_offline">Deterministic Offline Engine (No API Key)</option>
-              <option value="gemini">Google Gemini API</option>
-              <option value="openai">OpenAI / Compatible API</option>
-              <option value="ollama">Ollama Local LLM</option>
+              {(['gemini', 'openai-compatible', 'ollama', 'heuristic_offline'] as AIProviderId[]).map((id) => (
+                <option key={id} value={id}>
+                  {AI_PROVIDER_LABELS[id]}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -309,11 +393,62 @@ export const SettingsPage: React.FC = () => {
             <label className="block text-slate-400 mb-1">Model Name</label>
             <input
               value={settings.ai.model}
-              onChange={(e) => setSettings({ ...settings, ai: { ...settings.ai, model: e.target.value } })}
+              onChange={(e) => patchAi({ model: e.target.value })}
+              placeholder={DEFAULT_AI_MODELS[settings.ai.provider]}
+              data-testid="ai-model-input"
               className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white font-mono"
             />
           </div>
         </div>
+
+        {isOpenAiDialect && (
+          <div className="space-y-2" data-testid="ai-base-url-block">
+            <label className="block text-slate-400">Base URL</label>
+            <input
+              value={settings.ai.baseUrl}
+              onChange={(e) => patchAi({ baseUrl: e.target.value })}
+              placeholder="https://openrouter.ai/api/v1"
+              spellCheck={false}
+              data-testid="ai-base-url-input"
+              className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white font-mono"
+            />
+            <p className="text-[11px] text-slate-500">
+              Requests go to{' '}
+              <code className="font-mono text-slate-300">
+                {(normalizeBaseUrl(settings.ai.baseUrl) || DEFAULT_AI_BASE_URLS[settings.ai.provider]) + '/chat/completions'}
+              </code>{' '}
+              with <code className="font-mono text-slate-300">Authorization: Bearer …</code>. Trailing slashes are removed on save.
+            </p>
+
+            {settings.ai.provider === 'openai-compatible' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">Quick fill</span>
+                {AI_BASE_URL_PRESETS.map((preset) => {
+                  const active = normalizeBaseUrl(settings.ai.baseUrl) === normalizeBaseUrl(preset.baseUrl);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        patchAi({ baseUrl: preset.baseUrl });
+                        setTestResult(null);
+                      }}
+                      title={`${preset.hint} e.g. model “${preset.exampleModel}”`}
+                      data-testid={`ai-preset-${preset.id}`}
+                      className={`px-2 py-1 rounded-full border text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                          : 'border-pw-border bg-slate-800 text-slate-300 hover:text-white hover:border-slate-500'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex gap-2">
           <div className="relative flex-1">
@@ -323,6 +458,7 @@ export const SettingsPage: React.FC = () => {
               value={apiKeyInput}
               onChange={(e) => setApiKeyInput(e.target.value)}
               placeholder={settings.ai.apiKeyConfigured ? '•••••••••••••••• (Key stored securely)' : 'Enter API Key'}
+              data-testid="ai-api-key-input"
               className="w-full bg-pw-navy border border-pw-border rounded pl-8 pr-3 py-2 text-white"
             />
           </div>
@@ -339,21 +475,72 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
 
-        <button
-          onClick={async () => {
-            const updated = await window.pwControlCenter.saveSettings(settings);
-            setSettings(updated);
-            setSavedNotice(true);
-          }}
-          className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-2"
-        >
-          <Save className="w-4 h-4" /> Save Settings
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={async () => {
+              setActionError(null);
+              await persist();
+            }}
+            className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-2"
+          >
+            <Save className="w-4 h-4" /> Save Settings
+          </button>
+          <button
+            onClick={handleTestConnection}
+            disabled={testing || isOffline}
+            title={isOffline ? 'Select Gemini, an OpenAI-compatible provider or Ollama to test a connection.' : 'Sends a minimal 1-token request to the saved provider'}
+            data-testid="ai-test-connection"
+            className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold flex items-center gap-2"
+          >
+            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <PlugZap className="w-4 h-4" />}
+            {testing ? 'Testing…' : 'Test Connection'}
+          </button>
+        </div>
 
         {savedNotice && <div className="text-emerald-400">Settings persisted securely.</div>}
-      </div>
+        {actionError && (
+          <div className="px-3 py-2 rounded border border-rose-500/40 bg-rose-500/15 text-rose-300">{actionError}</div>
+        )}
 
+        {testResult && (
+          <div
+            data-testid="ai-test-result"
+            className={`px-3 py-2 rounded border text-[11px] flex items-start gap-2 ${
+              testResult.ok
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-0.5">
+              <div className="font-semibold flex flex-wrap items-center gap-2">
+                {testResult.ok ? (
+                  <>
+                    <span>Connection OK</span>
+                    <span
+                      data-testid="ai-test-latency"
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/20 font-mono text-emerald-200"
+                    >
+                      {testResult.latencyMs} ms
+                    </span>
+                  </>
+                ) : (
+                  <span>Connection failed</span>
+                )}
+                <span className="font-mono text-[10px] text-slate-400">
+                  {testResult.provider} · {testResult.model}
+                  {testResult.status ? ` · HTTP ${testResult.status}` : ''}
+                </span>
+              </div>
+              <div className="text-slate-300">{testResult.message}</div>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
-

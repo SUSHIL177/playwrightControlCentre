@@ -15,6 +15,8 @@ import { IPC } from '../../shared/ipcChannels';
 import { getDb, getLatestBatchRow, listFailureRowsForBatch, listProposalRowsForBatch } from '../database/db';
 import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import { SettingsService } from './SettingsService';
+import { chatCompletion } from './AiProviderClient';
+import { AI_PROVIDER_LABELS, isAiProviderConfigured } from '../../shared/aiProviders';
 
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const VALIDATION_LOG_LIMIT = 32 * 1024;
@@ -290,9 +292,9 @@ export class FailureIntelligenceService {
 
     const settings = this.settingsService.getSettings();
     const apiKey = this.settingsService.getApiKey();
-    if (settings.ai.analysisEnabled && settings.ai.provider !== 'heuristic_offline' && (apiKey || settings.ai.provider === 'ollama')) {
+    if (settings.ai.analysisEnabled && isAiProviderConfigured(settings.ai, Boolean(apiKey))) {
       try {
-        const llmResult = await this.queryConfiguredLLM(settings.ai.provider, settings.ai.model, settings.ai.endpoint, apiKey, res);
+        const llmResult = await this.queryConfiguredLLM(settings.ai, apiKey, res);
         if (llmResult) {
           category = llmResult.category || category;
           classification = llmResult.classification || classification;
@@ -300,7 +302,7 @@ export class FailureIntelligenceService {
           confidence = llmResult.confidence || confidence;
           recommendedAction = llmResult.recommendedAction || recommendedAction;
           healingEligible = Boolean(llmResult.healingEligible) && classification !== 'Confirmed application defect' && classification !== 'Suspected application defect';
-          evidence.push(`Enriched via ${settings.ai.provider} (${settings.ai.model})`);
+          evidence.push(`Enriched via ${AI_PROVIDER_LABELS[settings.ai.provider]} (${settings.ai.model})`);
         }
       } catch {
         evidence.push('LLM endpoint unreachable; used deterministic rule-engine classification.');
@@ -334,64 +336,29 @@ export class FailureIntelligenceService {
   }
 
   private async queryConfiguredLLM(
-    provider: string,
-    model: string,
-    endpoint: string,
+    ai: { provider: any; model: string; baseUrl: string; endpoint: string },
     apiKey: string | null,
     res: any
   ): Promise<any | null> {
     const prompt = `Analyze this Playwright test failure and return strict JSON with keys: category, classification, probableRootCause, confidence (0-1), recommendedAction, healingEligible (boolean). Never mark business value mismatches as healingEligible.\nTest: ${res.test_title}\nError: ${res.error_message}\nStack: ${(res.stack_trace || '').slice(0, 1500)}`;
 
-    if (provider === 'gemini' && apiKey) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-2.5-flash'}:generateContent?key=${apiKey}`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
-      });
-      const data: any = await resp.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      return text ? JSON.parse(text) : null;
-    }
-
-    if ((provider === 'openai' && apiKey) || provider === 'ollama') {
-      const baseUrl = provider === 'ollama' ? endpoint || 'http://localhost:11434/v1' : endpoint || 'https://api.openai.com/v1';
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: model || (provider === 'ollama' ? 'llama3.1' : 'gpt-4o-mini'),
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-        }),
-      });
-      const data: any = await resp.json();
-      const text = data?.choices?.[0]?.message?.content;
-      return text ? JSON.parse(text) : null;
-    }
-
-    return null;
+    // One routing point for every provider (Gemini / any OpenAI-compatible gateway / Ollama).
+    const result = await chatCompletion({ settings: ai as any, apiKey, user: prompt, json: true });
+    return this.extractJsonObject(result.text);
   }
 
   /** True when a real AI model is configured for healing (anything except the offline engine + key/Ollama). */
   private isHealingLLMAvailable(): boolean {
     const settings = this.settingsService.getSettings();
     if (!settings.ai) return false;
-    if (settings.ai.provider === 'heuristic_offline') return false;
-    if (settings.ai.provider === 'ollama') return true; // local model — no key required
-    return Boolean(this.settingsService.getApiKey());
+    // Ollama is local (no key); compatible gateways and Gemini need a stored key.
+    return isAiProviderConfigured(settings.ai, Boolean(this.settingsService.getApiKey()));
   }
 
   private llmHealingLabel(): string {
     const settings = this.settingsService.getSettings();
     const model = settings.ai?.model ? ` (${settings.ai.model})` : '';
-    return `${settings.ai?.provider}${model}`;
+    return `${AI_PROVIDER_LABELS[settings.ai.provider]}${model}`;
   }
 
   /**
@@ -402,63 +369,10 @@ export class FailureIntelligenceService {
   private async queryHealingLLM(prompt: string): Promise<string> {
     const settings = this.settingsService.getSettings();
     const apiKey = this.settingsService.getApiKey();
-    const provider = settings.ai.provider;
-    const model = settings.ai.model;
-    const endpoint = settings.ai.endpoint;
     const signal = AbortSignal.timeout(HEALING_LLM_TIMEOUT_MS);
-
-    if (provider === 'gemini') {
-      if (!apiKey) throw new Error('Gemini selected but no API key is configured (Settings → AI Provider).');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-2.5-flash'}:generateContent?key=${apiKey}`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
-      });
-      const data: any = await resp.json().catch(() => null);
-      if (!resp.ok) {
-        throw new Error(`Gemini HTTP ${resp.status}: ${data?.error?.message || 'request failed'}`);
-      }
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('Gemini returned an empty response.');
-      return text;
-    }
-
-    if (provider === 'openai' || provider === 'ollama') {
-      const isOllama = provider === 'ollama';
-      if (!isOllama && !apiKey) {
-        throw new Error('OpenAI selected but no API key is configured (Settings → AI Provider).');
-      }
-      const baseUrl = isOllama
-        ? endpoint || 'http://localhost:11434/v1'
-        : endpoint || 'https://api.openai.com/v1';
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        },
-        signal,
-        body: JSON.stringify({
-          model: model || (isOllama ? 'llama3.1' : 'gpt-4o-mini'),
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-        }),
-      });
-      const data: any = await resp.json().catch(() => null);
-      if (!resp.ok) {
-        throw new Error(`${isOllama ? 'Ollama' : 'OpenAI'} HTTP ${resp.status}: ${data?.error?.message || 'request failed'}`);
-      }
-      const text = data?.choices?.[0]?.message?.content;
-      if (!text) throw new Error(`${isOllama ? 'Ollama' : 'OpenAI'} returned an empty response.`);
-      return text;
-    }
-
-    throw new Error(`Provider "${provider}" cannot generate fixes.`);
+    // Same router as every other feature: Gemini, any OpenAI-compatible Base URL, or Ollama.
+    const result = await chatCompletion({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+    return result.text;
   }
 
   /** Tolerant JSON extraction — LLMs love wrapping payloads in markdown fences. */

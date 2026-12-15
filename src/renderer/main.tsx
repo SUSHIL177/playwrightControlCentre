@@ -283,6 +283,7 @@ if (!window.pwControlCenter) {
     getSettings: () => rpc('getSettings'),
     saveSettings: (s: any) => rpc('saveSettings', s),
     saveApiKey: (k: string) => rpc('saveApiKey', k),
+    testAiConnection: () => rpc('testAiConnection'),
   } as any;
 }
 

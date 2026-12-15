@@ -115,5 +115,6 @@ const controlCenterAPI = {
     getSettings: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_GET),
     saveSettings: (settings) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_SAVE, settings),
     saveApiKey: (key) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_SAVE_API_KEY, key),
+    testAiConnection: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_TEST_AI),
 };
 electron_1.contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

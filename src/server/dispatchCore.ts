@@ -378,6 +378,8 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
       case 'saveApiKey':
         settingsService.saveApiKey(args[0]);
         return settingsService.getSettings();
+      case 'testAiConnection':
+        return settingsService.testAiConnection();
       default:
         throw new Error(`Unknown RPC method: ${method}`);
     }

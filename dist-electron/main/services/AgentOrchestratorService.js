@@ -9,6 +9,8 @@ const path_1 = __importDefault(require("path"));
 const crypto_1 = require("crypto");
 const db_1 = require("../database/db");
 const changeApplier_1 = require("./changeApplier");
+const AiProviderClient_1 = require("./AiProviderClient");
+const aiProviders_1 = require("../../shared/aiProviders");
 const pathSecurity_1 = require("../utils/pathSecurity");
 const AGENT_META = [
     {
@@ -404,11 +406,13 @@ class AgentOrchestratorService {
         const out = {};
         for (const meta of AGENT_META) {
             const saved = stored[meta.role];
+            const savedProvider = saved?.provider ? (0, aiProviders_1.canonicalAiProvider)(saved.provider) : null;
             out[meta.role] = {
                 role: meta.role,
-                provider: saved?.provider || defaults.provider || 'heuristic_offline',
+                provider: savedProvider || (0, aiProviders_1.canonicalAiProvider)(defaults.provider),
                 model: saved?.model || meta.defaultModel(frontier, fast),
-                endpoint: saved?.endpoint || defaults.endpoint || '',
+                // A role-level Base URL overrides the global one; otherwise the Settings Base URL applies.
+                endpoint: saved?.endpoint || defaults.baseUrl || defaults.endpoint || '',
             };
         }
         return out;
@@ -471,7 +475,7 @@ class AgentOrchestratorService {
             return this.buildContract(projectId, meta, markdown, configs[meta.role]);
         });
         const ai = this.settingsService.getSettings().ai;
-        const llmAvailable = ai.provider !== 'heuristic_offline' && (Boolean(this.settingsService.getApiKey()) || ai.provider === 'ollama');
+        const llmAvailable = (0, aiProviders_1.isAiProviderConfigured)(ai, Boolean(this.settingsService.getApiKey()));
         return { projectId, contracts, runs: this.listRuns(projectId), llmAvailable };
     }
     /* ── run persistence ────────────────────────────────────────────────── */
@@ -769,47 +773,24 @@ class AgentOrchestratorService {
         return parts.join('\n\n');
     }
     async callModel(args) {
-        const { provider, model, endpoint, apiKey, system, user } = args;
-        const timeout = AbortSignal.timeout(120_000);
-        if (provider === 'gemini') {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model || FAST_MODEL_DEFAULT}:generateContent?key=${apiKey}`;
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: timeout,
-                body: JSON.stringify({
-                    systemInstruction: { parts: [{ text: system }] },
-                    contents: [{ role: 'user', parts: [{ text: user }] }],
-                    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
-                }),
-            });
-            if (!resp.ok)
-                throw new Error(`Gemini call failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
-            const data = await resp.json();
-            return data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
-        }
-        const baseUrl = provider === 'ollama' ? endpoint || 'http://localhost:11434/v1' : endpoint || 'https://api.openai.com/v1';
-        const resp = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        // One router for every provider: honours the Settings Base URL (OpenRouter / Groq /
+        // NVIDIA NIM / Mistral / GitHub Models / custom), Gemini, or a local Ollama server.
+        const globalAi = this.settingsService.getSettings().ai;
+        const result = await (0, AiProviderClient_1.chatCompletion)({
+            settings: {
+                ...globalAi,
+                provider: (0, aiProviders_1.canonicalAiProvider)(args.provider),
+                model: args.model,
+                baseUrl: args.endpoint || globalAi.baseUrl,
+                endpoint: args.endpoint || globalAi.endpoint,
             },
-            signal: timeout,
-            body: JSON.stringify({
-                model,
-                temperature: 0.1,
-                response_format: { type: 'json_object' },
-                messages: [
-                    { role: 'system', content: system },
-                    { role: 'user', content: user },
-                ],
-            }),
+            apiKey: args.apiKey || null,
+            system: args.system,
+            user: args.user,
+            json: true,
+            signal: AbortSignal.timeout(120_000),
         });
-        if (!resp.ok)
-            throw new Error(`Model call failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
-        const data = await resp.json();
-        return data?.choices?.[0]?.message?.content ?? '';
+        return result.text;
     }
     /* ── deterministic offline implementations (no provider configured) ──── */
     offlineOutput(role, projectId, root, input, targetPaths) {

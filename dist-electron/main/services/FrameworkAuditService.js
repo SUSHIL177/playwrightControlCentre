@@ -10,6 +10,8 @@ const crypto_1 = __importDefault(require("crypto"));
 const db_1 = require("../database/db");
 const pathSecurity_1 = require("../utils/pathSecurity");
 const SettingsService_1 = require("./SettingsService");
+const AiProviderClient_1 = require("./AiProviderClient");
+const aiProviders_1 = require("../../shared/aiProviders");
 /**
  * Framework & Code Quality Auditor — a full-framework review that runs on import
  * and on demand. Unlike per-test guidance, the audit
@@ -1558,52 +1560,11 @@ class FrameworkAuditService {
     /* ── Optional AI enrichment (deterministic fallback always wins on error) ── */
     async queryLlm(prompt) {
         const settings = this.settingsService.getSettings();
-        const provider = settings.ai.provider;
         const apiKey = this.settingsService.getApiKey();
         const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
-        if (provider === 'gemini') {
-            if (!apiKey)
-                throw new Error('Gemini selected but no API key configured.');
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${settings.ai.model || 'gemini-2.5-flash'}:generateContent?key=${apiKey}`;
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal,
-                body: JSON.stringify({
-                    contents: [{ parts: [{ text: prompt }] }],
-                    generationConfig: { responseMimeType: 'application/json' },
-                }),
-            });
-            const data = await resp.json().catch(() => null);
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text)
-                throw new Error('Gemini returned an empty response.');
-            return text;
-        }
-        if (provider === 'openai' || provider === 'ollama') {
-            const baseUrl = provider === 'ollama'
-                ? settings.ai.endpoint || 'http://localhost:11434/v1'
-                : settings.ai.endpoint || 'https://api.openai.com/v1';
-            const resp = await fetch(`${baseUrl}/chat/completions`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-                },
-                signal,
-                body: JSON.stringify({
-                    model: settings.ai.model || (provider === 'ollama' ? 'llama3.1' : 'gpt-4o-mini'),
-                    messages: [{ role: 'user', content: prompt }],
-                    response_format: { type: 'json_object' },
-                }),
-            });
-            const data = await resp.json().catch(() => null);
-            const text = data?.choices?.[0]?.message?.content;
-            if (!text)
-                throw new Error('LLM returned an empty response.');
-            return text;
-        }
-        throw new Error(`Provider "${provider}" cannot enrich audits.`);
+        // Shared router → honours the custom Base URL for any OpenAI-compatible gateway.
+        const result = await (0, AiProviderClient_1.chatCompletion)({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+        return result.text;
     }
     /**
      * When a real AI provider is configured, ask it to polish the POM refactor diff.
@@ -1612,10 +1573,10 @@ class FrameworkAuditService {
      */
     async maybeEnrichWithLlm(findings) {
         const settings = this.settingsService.getSettings();
-        if (!settings.ai?.analysisEnabled || settings.ai.provider === 'heuristic_offline')
+        if (!settings.ai?.analysisEnabled)
             return;
         const apiKey = this.settingsService.getApiKey();
-        if (!apiKey && settings.ai.provider !== 'ollama')
+        if (!(0, aiProviders_1.isAiProviderConfigured)(settings.ai, Boolean(apiKey)))
             return;
         const candidates = findings.filter((f) => f.ruleId === 'pom-raw-locator-in-spec' && f.isAutoFixable).slice(0, 3);
         for (const finding of candidates) {

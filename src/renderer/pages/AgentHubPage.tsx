@@ -56,12 +56,13 @@ const WORKFLOW_PRESETS: Array<{ id: string; label: string; roles: AgentRole[]; h
   },
 ];
 
-const PROVIDERS: AgentProvider[] = ['heuristic_offline', 'gemini', 'openai', 'ollama'];
+const PROVIDERS: AgentProvider[] = ['heuristic_offline', 'gemini', 'openai-compatible', 'ollama'];
 
 const FALLBACK_MODELS: Record<AgentProvider, string[]> = {
   heuristic_offline: ['deterministic-project-analysis'],
   gemini: ['gemini-2.5-flash', 'gemini-2.5-pro'],
-  openai: ['gpt-5-mini', 'gpt-5'],
+  // Any model id the configured gateway serves (OpenRouter brings its own catalogue).
+  'openai-compatible': ['openai/gpt-4o-mini', 'anthropic/claude-sonnet-4', 'llama-3.3-70b-versatile'],
   ollama: ['qwen2.5-coder:14b', 'llama3.1:8b'],
 };
 

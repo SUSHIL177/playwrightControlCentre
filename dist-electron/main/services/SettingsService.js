@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SettingsService = void 0;
 const runtime_1 = require("../platform/runtime");
+const aiProviders_1 = require("../../shared/aiProviders");
+const AiProviderClient_1 = require("./AiProviderClient");
 const db_1 = require("../database/db");
 const DEFAULT_SETTINGS = {
     defaultProjectId: '',
@@ -17,10 +19,12 @@ const DEFAULT_SETTINGS = {
         provider: 'heuristic_offline',
         apiKeyConfigured: false,
         model: 'gemini-2.5-flash',
+        baseUrl: '',
         endpoint: '',
         analysisEnabled: true,
         healingEnabled: true,
     },
+    aiBaseUrl: '',
 };
 class SettingsService {
     getSettings() {
@@ -28,10 +32,10 @@ class SettingsService {
         const row = db.prepare(`SELECT value FROM app_settings WHERE key = 'main_settings'`).get();
         const hasKey = Boolean(db.prepare(`SELECT value FROM app_settings WHERE key = 'ai_api_key_enc'`).get());
         if (!row) {
-            return { ...DEFAULT_SETTINGS, ai: { ...DEFAULT_SETTINGS.ai, apiKeyConfigured: hasKey } };
+            return normalizeSettings({ ...DEFAULT_SETTINGS, ai: { ...DEFAULT_SETTINGS.ai, apiKeyConfigured: hasKey } });
         }
         const parsed = JSON.parse(row.value);
-        return {
+        return normalizeSettings({
             ...DEFAULT_SETTINGS,
             ...parsed,
             ai: {
@@ -39,15 +43,29 @@ class SettingsService {
                 ...(parsed.ai || {}),
                 apiKeyConfigured: hasKey,
             },
-        };
+        });
     }
+    /**
+     * Persist settings. The AI Base URL is normalised here (trimmed, trailing slashes removed,
+     * provider default applied when empty) and mirrored to the legacy `endpoint` field so older
+     * code paths keep pointing at exactly the same gateway.
+     */
     saveSettings(settings) {
         const db = (0, db_1.getDb)();
+        const next = normalizeSettings({
+            ...settings,
+            ai: { ...settings.ai, apiKeyConfigured: this.getSettings().ai.apiKeyConfigured },
+        });
         db.prepare(`
       INSERT INTO app_settings (key, value) VALUES ('main_settings', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `).run(JSON.stringify(settings));
+    `).run(JSON.stringify(next));
         return this.getSettings();
+    }
+    /** Minimal 1-token round-trip against the currently saved provider (Settings → Test Connection). */
+    async testAiConnection() {
+        const settings = this.getSettings();
+        return (0, AiProviderClient_1.testAiConnection)(settings.ai, this.getApiKey());
     }
     saveApiKey(rawApiKey) {
         const db = (0, db_1.getDb)();
@@ -93,3 +111,22 @@ class SettingsService {
     }
 }
 exports.SettingsService = SettingsService;
+/**
+ * Normalise the AI block: canonical provider id, trimmed base URL (default applied when empty),
+ * mirrored `aiBaseUrl` and legacy `endpoint`.
+ */
+function normalizeSettings(settings) {
+    const resolved = (0, aiProviders_1.resolveAiEndpoint)({
+        ...settings.ai,
+        // The top-level mirror is only read when `ai.baseUrl` is absent (older payloads).
+        baseUrl: settings.ai?.baseUrl || settings.aiBaseUrl || '',
+    });
+    const ai = {
+        ...settings.ai,
+        provider: resolved.provider,
+        baseUrl: resolved.baseUrl,
+        // Legacy mirror kept so older code paths hit the exact same gateway.
+        endpoint: resolved.baseUrl,
+    };
+    return { ...settings, ai, aiBaseUrl: resolved.baseUrl };
+}
