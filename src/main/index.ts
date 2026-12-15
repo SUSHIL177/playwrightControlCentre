@@ -14,6 +14,8 @@ import { SettingsService } from './services/SettingsService';
 import { ArtifactCatalogService } from './services/ArtifactCatalogService';
 import { SpecAnalysisService } from './services/SpecAnalysisService';
 import { frameworkAuditService } from './services/FrameworkAuditService';
+import { DeterministicFlowEngine } from './services/DeterministicFlowEngine';
+import { AgentOrchestratorService } from './services/AgentOrchestratorService';
 import { runHealthService } from './services/RunHealthService';
 import { LocalBridgeServer } from './server/LocalBridgeServer';
 import { publicTunnelService } from './services/PublicTunnelService';
@@ -34,6 +36,8 @@ const analyticsService = new AnalyticsIntelligenceService();
 const schedulerReportService = new SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService();
+const flowEngine = new DeterministicFlowEngine();
+const agentOrchestrator = new AgentOrchestratorService(settingsService);
 const bridgeServer = new LocalBridgeServer(
   discoveryService,
   executionService,
@@ -43,6 +47,8 @@ const bridgeServer = new LocalBridgeServer(
   settingsService,
   artifactService,
   specAnalysisService,
+  flowEngine,
+  agentOrchestrator,
   () => mainWindow
 );
 
@@ -84,7 +90,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(IPC.PROJECT_IMPORT, async (_, projectPath: string) => {
-    return discoveryService.importProject(projectPath);
+    const project = await discoveryService.importProject(projectPath);
+    // Every imported project carries its own agent contracts (.pacc/agents/*.md).
+    agentOrchestrator.ensureContracts(project.rootPath);
+    return project;
   });
   ipcMain.handle(IPC.SETTINGS_HAS_GIT_TOKEN, () => {
     return settingsService.hasGitToken();
@@ -103,6 +112,7 @@ function registerIpcHandlers(): void {
     if (req?.rememberToken && token) {
       settingsService.saveGitToken(token);
     }
+    agentOrchestrator.ensureContracts(project.rootPath);
     return project;
   });
 
@@ -390,6 +400,58 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.SCHEDULER_DELETE, (_, id: string) => {
     schedulerReportService.deleteSchedule(id);
     return true;
+  });
+
+  /* ── Failure Intelligence: latest-execution scope ───────────────────── */
+  ipcMain.handle(IPC.FAILURE_SCOPE, (_, projectId: string) => {
+    return failureService.getFailureScope(projectId);
+  });
+
+  /* ── Deterministic Flow & Impact Studio (zero AI) ─────────────────────── */
+  ipcMain.handle(IPC.FLOW_LIST_PAGE_OBJECTS, (_, projectId: string) => {
+    return flowEngine.listPageObjects(projectId);
+  });
+  ipcMain.handle(IPC.FLOW_LIST_SPECS, (_, projectId: string) => {
+    return flowEngine.listSpecFiles(projectId);
+  });
+  ipcMain.handle(IPC.FLOW_ANALYZE_IMPACT, (_, request) => {
+    return flowEngine.analyzeFlowImpact(request);
+  });
+  ipcMain.handle(IPC.FLOW_GENERATE_SCRIPT, (_, request) => {
+    return flowEngine.generateScript(request);
+  });
+  ipcMain.handle(IPC.FLOW_APPLY_CHANGES, (_, request) => {
+    return flowEngine.applyChanges(request);
+  });
+
+  /* ── PACC multi-agent orchestrator ────────────────────────────────────── */
+  const emitAgentEvent = (event: Electron.IpcMainInvokeEvent, payload: any) => {
+    try {
+      event.sender.send(IPC.AGENT_PROGRESS_EVENT, payload);
+    } catch {
+      /* renderer gone */
+    }
+  };
+  ipcMain.handle(IPC.AGENT_HUB, (_, projectId: string) => {
+    return agentOrchestrator.hubState(projectId);
+  });
+  ipcMain.handle(IPC.AGENT_SAVE_CONTRACT, (_, projectId: string, role: string, markdown: string) => {
+    return agentOrchestrator.saveContract(projectId, role as any, markdown);
+  });
+  ipcMain.handle(IPC.AGENT_SAVE_CONFIG, (_, config) => {
+    return agentOrchestrator.saveRoleConfig(config);
+  });
+  ipcMain.handle(IPC.AGENT_RUN, (event, request) => {
+    return agentOrchestrator.runSingle(request, (_channel, payload) => emitAgentEvent(event, payload));
+  });
+  ipcMain.handle(IPC.AGENT_RUN_WORKFLOW, (event, request) => {
+    return agentOrchestrator.runWorkflow(request, (_channel, payload) => emitAgentEvent(event, payload));
+  });
+  ipcMain.handle(IPC.AGENT_APPROVE, (event, request) => {
+    return agentOrchestrator.approve(request, (_channel, payload) => emitAgentEvent(event, payload));
+  });
+  ipcMain.handle(IPC.AGENT_REJECT, (_, request) => {
+    return agentOrchestrator.reject(request);
   });
 
   ipcMain.handle(IPC.SETTINGS_GET, () => {

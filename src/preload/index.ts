@@ -18,6 +18,23 @@ import {
   ScheduleConfig,
   TerminalLogChunk,
   PublicShareStatus,
+  FailureScope,
+  FlowImpactRequest,
+  FlowImpactResult,
+  FlowGenerationRequest,
+  FlowGenerationResult,
+  FlowApplyRequest,
+  FlowApplyResult,
+  AgentContract,
+  AgentDecisionRequest,
+  AgentDecisionResult,
+  AgentHubState,
+  AgentProgressEvent,
+  AgentRole,
+  AgentRoleConfig,
+  AgentRunResult,
+  AgentTaskRequest,
+  AgentWorkflowRequest,
 } from '../shared/types';
 
 const controlCenterAPI = {
@@ -105,6 +122,42 @@ const controlCenterAPI = {
   rejectProposal: (proposalId: string) => ipcRenderer.invoke(IPC.HEALING_REJECT, proposalId),
   rollbackProposal: (proposalId: string) => ipcRenderer.invoke(IPC.HEALING_ROLLBACK, proposalId),
   listProposals: (projectId: string) => ipcRenderer.invoke(IPC.HEALING_LIST, projectId),
+
+  /* ── Failure Intelligence: latest execution only ── */
+  getFailureScope: (projectId: string): Promise<FailureScope> => ipcRenderer.invoke(IPC.FAILURE_SCOPE, projectId),
+
+  /* ── Deterministic Flow & Impact Studio (zero AI) ── */
+  flowListPageObjects: (projectId: string): Promise<Array<{ relativePath: string; className: string }>> =>
+    ipcRenderer.invoke(IPC.FLOW_LIST_PAGE_OBJECTS, projectId),
+  flowListSpecFiles: (projectId: string): Promise<Array<{ relativePath: string; testCount: number }>> =>
+    ipcRenderer.invoke(IPC.FLOW_LIST_SPECS, projectId),
+  flowAnalyzeImpact: (request: FlowImpactRequest): Promise<FlowImpactResult> =>
+    ipcRenderer.invoke(IPC.FLOW_ANALYZE_IMPACT, request),
+  flowGenerateScript: (request: FlowGenerationRequest): Promise<FlowGenerationResult> =>
+    ipcRenderer.invoke(IPC.FLOW_GENERATE_SCRIPT, request),
+  flowApplyChanges: (request: FlowApplyRequest): Promise<FlowApplyResult> =>
+    ipcRenderer.invoke(IPC.FLOW_APPLY_CHANGES, request),
+
+  /* ── PACC multi-agent orchestrator ── */
+  getAgentHub: (projectId: string): Promise<AgentHubState> => ipcRenderer.invoke(IPC.AGENT_HUB, projectId),
+  saveAgentContract: (projectId: string, role: AgentRole, markdown: string): Promise<AgentContract> =>
+    ipcRenderer.invoke(IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
+  saveAgentConfig: (config: AgentRoleConfig): Promise<Record<string, AgentRoleConfig>> =>
+    ipcRenderer.invoke(IPC.AGENT_SAVE_CONFIG, config),
+  runAgent: (request: AgentTaskRequest): Promise<AgentRunResult> => ipcRenderer.invoke(IPC.AGENT_RUN, request),
+  runAgentWorkflow: (request: AgentWorkflowRequest): Promise<AgentRunResult> =>
+    ipcRenderer.invoke(IPC.AGENT_RUN_WORKFLOW, request),
+  approveAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
+    ipcRenderer.invoke(IPC.AGENT_APPROVE, request),
+  rejectAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
+    ipcRenderer.invoke(IPC.AGENT_REJECT, request),
+  onAgentProgress: (cb: (event: AgentProgressEvent) => void) => {
+    const listener = (_: unknown, payload: AgentProgressEvent) => cb(payload);
+    ipcRenderer.on(IPC.AGENT_PROGRESS_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC.AGENT_PROGRESS_EVENT, listener);
+    };
+  },
 
   getFlakyTests: (projectId: string, minRuns?: number) => ipcRenderer.invoke(IPC.INTEL_FLAKY_TESTS, projectId, minRuns),
   getTestSteps: (projectId: string, testId: string) => ipcRenderer.invoke(IPC.TESTS_GET_STEPS, projectId, testId),

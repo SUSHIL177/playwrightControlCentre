@@ -19,6 +19,15 @@ function batchIdFromReportPath(htmlReportPath) {
         .match(/executions\/([^/]+)\/html-report(?:\/index\.html)?$/);
     return m?.[1];
 }
+/** Scaffold `.pacc/agents/*.md` contracts whenever a project is imported or re-imported. */
+function scaffoldAgentContracts(services, projectRoot) {
+    try {
+        services.agents.ensureContracts(projectRoot);
+    }
+    catch (err) {
+        console.error('[pacc] Could not scaffold agent contracts:', err);
+    }
+}
 function createDispatch(services, hooks) {
     const progress = (_channel, payload) => hooks.emitEvent('healing:progress-event', payload);
     return async function dispatch(method, args) {
@@ -48,7 +57,9 @@ function createDispatch(services, hooks) {
                         throw new Error('Hosted pacc only imports projects cloned into your own workspace (use the Git import).');
                     }
                 }
-                return discoveryService.importProject(target);
+                const project = await discoveryService.importProject(target);
+                scaffoldAgentContracts(services, project.rootPath);
+                return project;
             }
             case 'importProjectFromGit': {
                 const req = (args[0] ?? {});
@@ -67,6 +78,7 @@ function createDispatch(services, hooks) {
                 if (req.rememberToken && token) {
                     settingsService.saveGitToken(token);
                 }
+                scaffoldAgentContracts(services, project.rootPath);
                 return project;
             }
             case 'hasGitToken':
@@ -226,6 +238,35 @@ function createDispatch(services, hooks) {
                 return failureService.analyzeExecutionFailures(args[0], progress);
             case 'listFailures':
                 return failureService.listFailures(args[0]);
+            case 'getFailureScope':
+                // Latest execution only — the UI badges this exact batch.
+                return failureService.getFailureScope(args[0]);
+            /* ── Deterministic Flow & Impact Studio (100% offline, no AI) ── */
+            case 'flowListPageObjects':
+                return services.flow.listPageObjects(args[0]);
+            case 'flowListSpecFiles':
+                return services.flow.listSpecFiles(args[0]);
+            case 'flowAnalyzeImpact':
+                return services.flow.analyzeFlowImpact(args[0]);
+            case 'flowGenerateScript':
+                return services.flow.generateScript(args[0]);
+            case 'flowApplyChanges':
+                return services.flow.applyChanges(args[0]);
+            /* ── PACC multi-agent orchestration ── */
+            case 'getAgentHub':
+                return services.agents.hubState(args[0]);
+            case 'saveAgentContract':
+                return services.agents.saveContract(args[0], args[1], args[2]);
+            case 'saveAgentConfig':
+                return services.agents.saveRoleConfig(args[0]);
+            case 'runAgent':
+                return services.agents.runSingle(args[0], hooks.emitEvent);
+            case 'runAgentWorkflow':
+                return services.agents.runWorkflow(args[0], hooks.emitEvent);
+            case 'approveAgentRun':
+                return services.agents.approve(args[0], hooks.emitEvent);
+            case 'rejectAgentRun':
+                return services.agents.reject(args[0]);
             case 'reclassifyFailure':
                 failureService.reclassifyFailure(args[0], args[1], args[2]);
                 return true;

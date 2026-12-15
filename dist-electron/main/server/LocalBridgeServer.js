@@ -64,11 +64,13 @@ class LocalBridgeServer {
     settingsService;
     artifactService;
     specAnalysis;
+    flowEngine;
+    agentOrchestrator;
     getMainWindow;
     server = null;
     sseClients = new Set();
     dispatch;
-    constructor(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysis, getMainWindow) {
+    constructor(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysis, flowEngine, agentOrchestrator, getMainWindow) {
         this.discoveryService = discoveryService;
         this.executionService = executionService;
         this.failureService = failureService;
@@ -77,6 +79,8 @@ class LocalBridgeServer {
         this.settingsService = settingsService;
         this.artifactService = artifactService;
         this.specAnalysis = specAnalysis;
+        this.flowEngine = flowEngine;
+        this.agentOrchestrator = agentOrchestrator;
         this.getMainWindow = getMainWindow;
         const services = {
             discovery: discoveryService,
@@ -88,6 +92,8 @@ class LocalBridgeServer {
             artifacts: artifactService,
             specAnalysis,
             audit: FrameworkAuditService_1.frameworkAuditService,
+            flow: flowEngine,
+            agents: agentOrchestrator,
         };
         const hooks = {
             emitEvent: (channel, payload) => this.broadcast(channel, payload),

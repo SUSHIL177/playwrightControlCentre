@@ -13,6 +13,8 @@ import { ArtifactCatalogService } from '../main/services/ArtifactCatalogService'
 import { SpecAnalysisService } from '../main/services/SpecAnalysisService';
 import { frameworkAuditService } from '../main/services/FrameworkAuditService';
 import { publicTunnelService } from '../main/services/PublicTunnelService';
+import { DeterministicFlowEngine } from '../main/services/DeterministicFlowEngine';
+import { AgentOrchestratorService } from '../main/services/AgentOrchestratorService';
 import { DesktopOnlyError } from '../main/platform/runtime';
 import { reposRoot, tenantContext } from '../main/platform/tenant';
 import { GitImportRequest } from '../shared/types';
@@ -41,6 +43,10 @@ export interface DispatchServices {
   artifacts: ArtifactCatalogService;
   specAnalysis: SpecAnalysisService;
   audit: typeof frameworkAuditService;
+  /** Deterministic Flow & Impact Studio (zero AI). */
+  flow: DeterministicFlowEngine;
+  /** PACC multi-agent orchestrator (markdown contracts). */
+  agents: AgentOrchestratorService;
 }
 
 /** Extract the RUN-… batch id out of an archived report path, if present. */
@@ -49,6 +55,15 @@ export function batchIdFromReportPath(htmlReportPath: string): string | undefine
     .replace(/\\/g, '/')
     .match(/executions\/([^/]+)\/html-report(?:\/index\.html)?$/);
   return m?.[1];
+}
+
+/** Scaffold `.pacc/agents/*.md` contracts whenever a project is imported or re-imported. */
+function scaffoldAgentContracts(services: DispatchServices, projectRoot: string): void {
+  try {
+    services.agents.ensureContracts(projectRoot);
+  } catch (err) {
+    console.error('[pacc] Could not scaffold agent contracts:', err);
+  }
 }
 
 export function createDispatch(services: DispatchServices, hooks: DispatchHooks) {
@@ -82,7 +97,9 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
             throw new Error('Hosted pacc only imports projects cloned into your own workspace (use the Git import).');
           }
         }
-        return discoveryService.importProject(target);
+        const project = await discoveryService.importProject(target);
+        scaffoldAgentContracts(services, project.rootPath);
+        return project;
       }
       case 'importProjectFromGit': {
         const req = (args[0] ?? {}) as GitImportRequest;
@@ -100,6 +117,7 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         if (req.rememberToken && token) {
           settingsService.saveGitToken(token);
         }
+        scaffoldAgentContracts(services, project.rootPath);
         return project;
       }
       case 'hasGitToken':
@@ -253,6 +271,35 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return failureService.analyzeExecutionFailures(args[0], progress);
       case 'listFailures':
         return failureService.listFailures(args[0]);
+      case 'getFailureScope':
+        // Latest execution only — the UI badges this exact batch.
+        return failureService.getFailureScope(args[0]);
+      /* ── Deterministic Flow & Impact Studio (100% offline, no AI) ── */
+      case 'flowListPageObjects':
+        return services.flow.listPageObjects(args[0]);
+      case 'flowListSpecFiles':
+        return services.flow.listSpecFiles(args[0]);
+      case 'flowAnalyzeImpact':
+        return services.flow.analyzeFlowImpact(args[0]);
+      case 'flowGenerateScript':
+        return services.flow.generateScript(args[0]);
+      case 'flowApplyChanges':
+        return services.flow.applyChanges(args[0]);
+      /* ── PACC multi-agent orchestration ── */
+      case 'getAgentHub':
+        return services.agents.hubState(args[0]);
+      case 'saveAgentContract':
+        return services.agents.saveContract(args[0], args[1], args[2]);
+      case 'saveAgentConfig':
+        return services.agents.saveRoleConfig(args[0]);
+      case 'runAgent':
+        return services.agents.runSingle(args[0], hooks.emitEvent);
+      case 'runAgentWorkflow':
+        return services.agents.runWorkflow(args[0], hooks.emitEvent);
+      case 'approveAgentRun':
+        return services.agents.approve(args[0], hooks.emitEvent);
+      case 'rejectAgentRun':
+        return services.agents.reject(args[0]);
       case 'reclassifyFailure':
         failureService.reclassifyFailure(args[0], args[1], args[2]);
         return true;

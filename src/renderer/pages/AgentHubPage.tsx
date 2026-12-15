@@ -1,0 +1,705 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  ChevronRight,
+  FileCode2,
+  GitBranch,
+  Loader2,
+  Play,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  Workflow,
+} from 'lucide-react';
+import {
+  AgentContract,
+  AgentDecisionResult,
+  AgentHubState,
+  AgentProgressEvent,
+  AgentProvider,
+  AgentRole,
+  AgentRunResult,
+  ProjectConfig,
+} from '@shared/types';
+
+interface AgentHubPageProps {
+  project: ProjectConfig | null;
+  isRunning?: boolean;
+  onRefreshData?: () => Promise<void>;
+}
+
+const ROLE_ORDER: AgentRole[] = ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'];
+
+const WORKFLOW_PRESETS: Array<{ id: string; label: string; roles: AgentRole[]; hint: string }> = [
+  {
+    id: 'feature',
+    label: 'New feature pipeline',
+    roles: ['explorer', 'planner', 'generator', 'reviewer'],
+    hint: 'Explorer → Planner → Generator → Reviewer',
+  },
+  {
+    id: 'regression',
+    label: 'Failure recovery pipeline',
+    roles: ['triager', 'healer', 'reviewer'],
+    hint: 'Triager → Healer → Reviewer (latest execution only)',
+  },
+  {
+    id: 'audit',
+    label: 'Change impact pipeline',
+    roles: ['analyst', 'planner', 'optimizer'],
+    hint: 'Analyst → Planner → Optimizer',
+  },
+];
+
+const PROVIDERS: AgentProvider[] = ['heuristic_offline', 'gemini', 'openai', 'ollama'];
+
+const FALLBACK_MODELS: Record<AgentProvider, string[]> = {
+  heuristic_offline: ['deterministic-project-analysis'],
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+  openai: ['gpt-5-mini', 'gpt-5'],
+  ollama: ['qwen2.5-coder:14b', 'llama3.1:8b'],
+};
+
+const statusTone = (status: AgentRunResult['status']): string => {
+  switch (status) {
+    case 'applied':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40';
+    case 'awaiting_approval':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/40';
+    case 'rejected':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    case 'failed':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    case 'running':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+    default:
+      return 'bg-slate-700/40 text-slate-300 border-pw-border';
+  }
+};
+
+export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData }) => {
+  const [state, setState] = useState<AgentHubState | null>(null);
+  const [activeRole, setActiveRole] = useState<AgentRole>('explorer');
+  const [contractDraft, setContractDraft] = useState('');
+  const [contractDirty, setContractDirty] = useState(false);
+  const [savingContract, setSavingContract] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  const [mode, setMode] = useState<'single' | 'chain'>('single');
+  const [singleRole, setSingleRole] = useState<AgentRole>('reviewer');
+  const [presetId, setPresetId] = useState('feature');
+  const [taskInput, setTaskInput] = useState('');
+  const [running, setRunning] = useState(false);
+  const [run, setRun] = useState<AgentRunResult | null>(null);
+  const [progress, setProgress] = useState<AgentProgressEvent[]>([]);
+  const [feedback, setFeedback] = useState('');
+  const [deciding, setDeciding] = useState(false);
+  const [decision, setDecision] = useState<AgentDecisionResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [activeDiff, setActiveDiff] = useState<{ stepIndex: number; fileIndex: number } | null>(null);
+
+  const load = async () => {
+    if (!project) return;
+    setError(null);
+    try {
+      const hub = await window.pwControlCenter.getAgentHub(project.id);
+      setState(hub);
+      const contract = hub.contracts.find((c) => c.role === activeRole) ?? hub.contracts[0];
+      if (contract) {
+        setActiveRole(contract.role);
+        if (!contractDirty) setContractDraft(contract.markdown);
+      }
+      if (hub.runs[0] && !run) setRun(hub.runs[0]);
+    } catch (err: any) {
+      setError(err?.message || 'Could not load the agent hub for this project.');
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id]);
+
+  useEffect(() => {
+    if (typeof window.pwControlCenter?.onAgentProgress !== 'function') return;
+    const unsubscribe = window.pwControlCenter.onAgentProgress((event: AgentProgressEvent) => {
+      if (!event) return;
+      setProgress((prev) => [...prev.slice(-299), event]);
+    });
+    return () => {
+      try {
+        unsubscribe?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
+  const activeContract: AgentContract | null = useMemo(
+    () => state?.contracts.find((c) => c.role === activeRole) ?? null,
+    [state, activeRole]
+  );
+
+  const selectRole = (role: AgentRole) => {
+    setActiveRole(role);
+    const contract = state?.contracts.find((c) => c.role === role);
+    setContractDraft(contract?.markdown ?? '');
+    setContractDirty(false);
+  };
+
+  const saveContract = async () => {
+    if (!project) return;
+    setSavingContract(true);
+    setError(null);
+    try {
+      const saved = await window.pwControlCenter.saveAgentContract(project.id, activeRole, contractDraft);
+      setState((prev) =>
+        prev ? { ...prev, contracts: prev.contracts.map((c) => (c.role === saved.role ? saved : c)) } : prev
+      );
+      setContractDirty(false);
+    } catch (err: any) {
+      setError(err?.message || 'Saving the contract failed.');
+    } finally {
+      setSavingContract(false);
+    }
+  };
+
+  const saveConfig = async (updates: { provider?: AgentProvider; model?: string; endpoint?: string }) => {
+    if (!activeContract) return;
+    setSavingConfig(true);
+    setError(null);
+    try {
+      const configs = await window.pwControlCenter.saveAgentConfig({
+        role: activeRole,
+        provider: updates.provider ?? activeContract.config.provider,
+        model: updates.model ?? activeContract.config.model,
+        endpoint: updates.endpoint ?? activeContract.config.endpoint ?? '',
+      });
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              contracts: prev.contracts.map((c) => ({
+                ...c,
+                config: configs[c.role] ?? c.config,
+              })),
+            }
+          : prev
+      );
+    } catch (err: any) {
+      setError(err?.message || 'Saving the agent configuration failed.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const runAgent = async () => {
+    if (!project) return;
+    setRunning(true);
+    setError(null);
+    setDecision(null);
+    setProgress([]);
+    setFeedback('');
+    setActiveDiff(null);
+    try {
+      const preset = WORKFLOW_PRESETS.find((p) => p.id === presetId) ?? WORKFLOW_PRESETS[0];
+      const result =
+        mode === 'single'
+          ? await window.pwControlCenter.runAgent({
+              projectId: project.id,
+              role: singleRole,
+              input: taskInput.trim() || 'Review the current state of this project.',
+            })
+          : await window.pwControlCenter.runAgentWorkflow({
+              projectId: project.id,
+              roles: preset.roles,
+              input: taskInput.trim() || 'Run the pipeline on the current state of this project.',
+            });
+      setRun(result);
+      setState((prev) => (prev ? { ...prev, runs: [result, ...prev.runs.filter((r) => r.runId !== result.runId)] } : prev));
+      const firstDiff = result.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
+      if (firstDiff >= 0) setActiveDiff({ stepIndex: firstDiff, fileIndex: 0 });
+    } catch (err: any) {
+      setError(err?.message || 'The agent run failed.');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const approve = async () => {
+    if (!project || !run) return;
+    setDeciding(true);
+    setError(null);
+    try {
+      const res = await window.pwControlCenter.approveAgentRun({ projectId: project.id, runId: run.runId });
+      setDecision(res);
+      if (res.ok) {
+        await onRefreshData?.();
+        await load();
+        setRun((prev) => (prev ? { ...prev, status: 'applied', appliedFiles: res.appliedFiles, backupDir: res.backupDir } : prev));
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Applying the run failed.');
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  const reject = async () => {
+    if (!project || !run) return;
+    setDeciding(true);
+    setError(null);
+    try {
+      const res = await window.pwControlCenter.rejectAgentRun({
+        projectId: project.id,
+        runId: run.runId,
+        feedback: feedback.trim() || undefined,
+      });
+      setDecision(res);
+      if (res.ok) {
+        await load();
+        setRun((prev) => (prev ? { ...prev, status: 'rejected', feedback: feedback.trim() } : prev));
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Recording the rejection failed.');
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  if (!project) {
+    return (
+      <div className="p-8 text-center text-slate-400 text-sm">
+        Import a local Playwright project in <strong className="text-sky-400">Project Configuration</strong> to use the agent hub.
+      </div>
+    );
+  }
+
+  const currentDiffFile =
+    run && activeDiff
+      ? run.steps[activeDiff.stepIndex]?.fileChanges?.[activeDiff.fileIndex] ?? null
+      : null;
+
+  return (
+    <div className="p-6 space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+            <Bot className="w-5 h-5 text-indigo-400" /> AI Agent Hub
+          </h1>
+          <p className="text-xs text-slate-400 mt-0.5 max-w-3xl">
+            PACC's own multi-agent pipeline for <span className="text-sky-300 font-mono">{project.name}</span>. Each agent is a
+            Markdown contract in <code className="font-mono text-slate-300">.pacc/agents/</code> — edit the contract, pick the model
+            per role, then run one agent or a chained workflow. Nothing is written without your approval.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-bold uppercase tracking-[0.16em] ${
+              state?.llmAvailable
+                ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300'
+                : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            {state?.llmAvailable ? 'Provider configured' : 'Offline deterministic mode'}
+          </span>
+          <button
+            onClick={load}
+            title="Reload contracts and runs"
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="px-4 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /> {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+        {/* ── contracts ── */}
+        <section className="xl:col-span-2 bg-pw-panel border border-pw-border rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Workflow className="w-4 h-4 text-indigo-400" /> Agent contracts
+            </h2>
+            <div className="flex items-center gap-2">
+              {savingConfig && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+              <button
+                onClick={saveContract}
+                disabled={savingContract || !contractDirty}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1.5"
+              >
+                {savingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                Save contract
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {ROLE_ORDER.map((role) => {
+              const contract = state?.contracts.find((c) => c.role === role);
+              return (
+                <button
+                  key={role}
+                  onClick={() => selectRole(role)}
+                  className={`px-2.5 py-1.5 rounded text-[11px] font-medium border ${
+                    activeRole === role
+                      ? 'bg-indigo-500/15 border-indigo-500 text-indigo-200'
+                      : 'bg-slate-800 border-pw-border text-slate-300 hover:text-white'
+                  }`}
+                  title={contract?.title ?? role}
+                >
+                  {role}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeContract && (
+            <>
+              <div className="flex flex-wrap items-end gap-2 text-[11px]">
+                <label className="space-y-1 text-slate-400">
+                  Provider
+                  <select
+                    value={activeContract.config.provider}
+                    onChange={(e) => saveConfig({ provider: e.target.value as AgentProvider })}
+                    className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white"
+                  >
+                    {PROVIDERS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-slate-400">
+                  Model
+                  <select
+                    value={activeContract.config.model}
+                    onChange={(e) => saveConfig({ model: e.target.value })}
+                    className="block bg-pw-navy border border-pw-border rounded px-2 py-1 text-[11px] text-white"
+                  >
+                    {Array.from(new Set([activeContract.config.model, ...FALLBACK_MODELS[activeContract.config.provider]])).map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <span className="text-[10px] text-slate-500 pb-1">
+                  fast models for explorer/triager · frontier models for generator/reviewer/healer
+                </span>
+              </div>
+
+              <div className="text-[10px] text-slate-500 font-mono">{activeContract.relativePath}</div>
+              <textarea
+                value={contractDraft}
+                onChange={(e) => {
+                  setContractDraft(e.target.value);
+                  setContractDirty(true);
+                }}
+                spellCheck={false}
+                className="w-full h-72 bg-black/50 border border-pw-border rounded-lg p-3 text-[11px] leading-relaxed text-slate-200 font-mono"
+              />
+              {activeContract.learnedRules.length > 0 && (
+                <div className="bg-pw-navy border border-pw-border rounded-lg p-2.5 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-emerald-300">Learned project memory</div>
+                  {activeContract.learnedRules.slice(-6).map((rule) => (
+                    <div key={rule} className="text-[10px] text-slate-400">
+                      • {rule}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* ── run panel ── */}
+        <section className="bg-pw-panel border border-pw-border rounded-xl p-4 space-y-3">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-400" /> Run
+          </h2>
+
+          <div className="flex gap-1.5">
+            <button
+              onClick={() => setMode('single')}
+              className={`flex-1 px-2 py-1.5 rounded text-[11px] border font-medium ${
+                mode === 'single' ? 'bg-sky-500/15 border-sky-500 text-sky-200' : 'bg-slate-800 border-pw-border text-slate-300'
+              }`}
+            >
+              Single agent
+            </button>
+            <button
+              onClick={() => setMode('chain')}
+              className={`flex-1 px-2 py-1.5 rounded text-[11px] border font-medium ${
+                mode === 'chain' ? 'bg-indigo-500/15 border-indigo-500 text-indigo-200' : 'bg-slate-800 border-pw-border text-slate-300'
+              }`}
+            >
+              Chained workflow
+            </button>
+          </div>
+
+          {mode === 'single' ? (
+            <label className="text-[11px] text-slate-400 space-y-1 block">
+              Agent
+              <select
+                value={singleRole}
+                onChange={(e) => setSingleRole(e.target.value as AgentRole)}
+                className="w-full bg-pw-navy border border-pw-border rounded-lg px-2.5 py-2 text-xs text-white"
+              >
+                {ROLE_ORDER.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label className="text-[11px] text-slate-400 space-y-1 block">
+              Workflow
+              <select
+                value={presetId}
+                onChange={(e) => setPresetId(e.target.value)}
+                className="w-full bg-pw-navy border border-pw-border rounded-lg px-2.5 py-2 text-xs text-white"
+              >
+                {WORKFLOW_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <span className="block text-[10px] text-slate-500 pt-1">
+                {WORKFLOW_PRESETS.find((p) => p.id === presetId)?.hint}
+              </span>
+            </label>
+          )}
+
+          <label className="text-[11px] text-slate-400 space-y-1 block">
+            Task input
+            <textarea
+              value={taskInput}
+              onChange={(e) => setTaskInput(e.target.value)}
+              placeholder={
+                mode === 'single'
+                  ? singleRole === 'explorer'
+                    ? 'Base URL: https://staging.example.com — inventory the checkout flow'
+                    : 'Describe the change, defect, spec files to review…'
+                  : 'Describe the feature or the latest-batch failure set to process…'
+              }
+              className="w-full h-24 bg-pw-navy border border-pw-border rounded-lg px-2.5 py-2 text-[11px] text-white"
+            />
+          </label>
+
+          <button
+            onClick={runAgent}
+            disabled={running}
+            className="w-full px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-2"
+          >
+            {running ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
+            {running ? 'Agents working…' : mode === 'single' ? `Run ${singleRole}` : 'Run workflow'}
+          </button>
+
+          {progress.length > 0 && (
+            <div className="bg-black/50 border border-pw-border rounded-lg p-2 max-h-40 overflow-auto space-y-0.5">
+              {progress.map((p, i) => (
+                <div key={`${p.timestamp}-${i}`} className="text-[10px] font-mono flex gap-1.5">
+                  <span className="text-slate-600">{new Date(p.timestamp).toLocaleTimeString([], { hour12: false })}</span>
+                  <span className="text-indigo-300">{p.role}</span>
+                  <span className={p.phase === 'step_error' ? 'text-rose-300' : 'text-slate-400'}>{p.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {state && state.runs.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Recent runs</div>
+              <div className="max-h-36 overflow-auto space-y-1">
+                {state.runs.slice(0, 8).map((r) => (
+                  <button
+                    key={r.runId}
+                    onClick={() => {
+                      setRun(r);
+                      setDecision(null);
+                      const firstDiff = r.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
+                      setActiveDiff(firstDiff >= 0 ? { stepIndex: firstDiff, fileIndex: 0 } : null);
+                    }}
+                    className={`w-full text-left px-2 py-1 rounded border text-[10px] flex items-center justify-between gap-2 ${
+                      run?.runId === r.runId ? 'border-sky-500 bg-sky-500/10' : 'border-pw-border bg-slate-800/40'
+                    }`}
+                  >
+                    <span className="font-mono text-slate-300 truncate">{r.runId}</span>
+                    <span className="text-slate-500">{r.roles.join('→')}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* ── run detail ── */}
+      {run && (
+        <section className="bg-pw-panel border border-pw-border rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-sky-400" />
+              <h2 className="text-sm font-bold text-white font-mono">{run.runId}</h2>
+              <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${statusTone(run.status)}`}>
+                {run.status.replace('_', ' ')}
+              </span>
+              <span className="text-[10px] text-slate-500">{run.roles.join(' → ')}</span>
+            </div>
+            {run.status === 'awaiting_approval' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={approve}
+                  disabled={deciding}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1.5"
+                >
+                  {deciding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ThumbsUp className="w-3.5 h-3.5" />}
+                  Approve &amp; Apply
+                </button>
+                <input
+                  value={feedback}
+                  onChange={(e) => setFeedback(e.target.value)}
+                  placeholder="Why reject? (becomes a learned rule)"
+                  className="bg-pw-navy border border-pw-border rounded px-2 py-1.5 text-[11px] text-white w-64"
+                />
+                <button
+                  onClick={reject}
+                  disabled={deciding}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1.5"
+                >
+                  <ThumbsDown className="w-3.5 h-3.5" /> Reject &amp; Record Feedback
+                </button>
+              </div>
+            )}
+          </div>
+
+          {decision && (
+            <div
+              className={`px-3 py-2 rounded-lg text-[11px] border ${
+                decision.ok
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+              }`}
+            >
+              {decision.message}
+              {decision.contractUpdated && <span className="text-slate-400"> · contract memory updated</span>}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {run.steps.map((step, index) => (
+              <div key={`${step.role}-${index}`} className="border border-pw-border rounded-lg bg-pw-navy p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                    <span className="text-[11px] font-bold text-white">
+                      {index + 1}. {step.role}
+                    </span>
+                    <span className="text-[10px] text-slate-500">{step.title}</span>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ${
+                        step.status === 'done'
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : step.status === 'error'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : step.status === 'running'
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-slate-700/40 text-slate-400'
+                      }`}
+                    >
+                      {step.status}
+                    </span>
+                    {typeof step.confidence === 'number' && (
+                      <span className="text-[10px] text-slate-400">
+                        confidence <span className="text-sky-300 font-mono">{Math.round(step.confidence * 100)}%</span>
+                      </span>
+                    )}
+                    {step.provider && <span className="text-[9px] text-slate-500 font-mono">{step.provider}/{step.model}</span>}
+                  </div>
+                  {(step.fileChanges?.length ?? 0) > 0 && (
+                    <span className="text-[10px] text-amber-300 flex items-center gap-1">
+                      <FileCode2 className="w-3 h-3" /> {step.fileChanges?.length} file change(s)
+                    </span>
+                  )}
+                </div>
+
+                {step.summary && <p className="text-[11px] text-slate-300">{step.summary}</p>}
+                {step.error && <p className="text-[11px] text-rose-300">{step.error}</p>}
+
+                {step.output !== undefined && step.output !== null && (
+                  <details className="bg-black/40 border border-pw-border rounded p-2">
+                    <summary className="text-[10px] uppercase tracking-wider text-slate-400 cursor-pointer">
+                      Structured output
+                    </summary>
+                    <pre className="mt-1.5 text-[10px] text-slate-300 font-mono overflow-auto max-h-56">
+                      {JSON.stringify(step.output, null, 2)}
+                    </pre>
+                  </details>
+                )}
+
+                {(step.fileChanges?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {step.fileChanges?.map((change, fileIndex) => (
+                      <button
+                        key={change.relativePath}
+                        onClick={() => setActiveDiff({ stepIndex: index, fileIndex })}
+                        className={`px-2 py-1 rounded text-[10px] font-mono border ${
+                          activeDiff?.stepIndex === index && activeDiff?.fileIndex === fileIndex
+                            ? 'border-sky-500 bg-sky-500/10 text-sky-200'
+                            : 'border-pw-border bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {change.relativePath} · {change.action}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {currentDiffFile && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Current file</div>
+                <pre className="bg-black/50 border border-pw-border rounded-lg p-3 text-[10px] font-mono text-slate-400 overflow-auto max-h-80">
+                  {currentDiffFile.originalCode || '// (new file)'}
+                </pre>
+              </div>
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-emerald-400 mb-1">Agent proposal</div>
+                <pre className="bg-black/50 border border-emerald-500/30 rounded-lg p-3 text-[10px] font-mono text-emerald-200 overflow-auto max-h-80">
+                  {currentDiffFile.proposedCode}
+                </pre>
+              </div>
+            </div>
+          )}
+
+          {run.appliedFiles && run.appliedFiles.length > 0 && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-[11px] flex items-center gap-2">
+              <Check className="w-3.5 h-3.5" /> Applied {run.appliedFiles.join(', ')}
+              {run.backupDir && <span className="text-slate-400">· backups in {run.backupDir}</span>}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+};
+
+export default AgentHubPage;

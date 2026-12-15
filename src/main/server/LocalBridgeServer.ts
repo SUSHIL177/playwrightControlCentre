@@ -11,6 +11,8 @@ import { SettingsService } from '../services/SettingsService';
 import { ArtifactCatalogService } from '../services/ArtifactCatalogService';
 import { SpecAnalysisService } from '../services/SpecAnalysisService';
 import { frameworkAuditService } from '../services/FrameworkAuditService';
+import { DeterministicFlowEngine } from '../services/DeterministicFlowEngine';
+import { AgentOrchestratorService } from '../services/AgentOrchestratorService';
 import { createDispatch, type DispatchServices, type DispatchHooks } from '../../server/dispatchCore';
 import { executionsRoot } from '../platform/tenant';
 import { getDb } from '../database/db';
@@ -78,6 +80,8 @@ export class LocalBridgeServer {
     private settingsService: SettingsService,
     private artifactService: ArtifactCatalogService,
     private specAnalysis: SpecAnalysisService,
+    private flowEngine: DeterministicFlowEngine,
+    private agentOrchestrator: AgentOrchestratorService,
     private getMainWindow: () => BrowserWindow | null
   ) {
     const services: DispatchServices = {
@@ -90,6 +94,8 @@ export class LocalBridgeServer {
       artifacts: artifactService,
       specAnalysis,
       audit: frameworkAuditService,
+      flow: flowEngine,
+      agents: agentOrchestrator,
     };
     const hooks: DispatchHooks = {
       emitEvent: (channel, payload) => this.broadcast(channel, payload),
