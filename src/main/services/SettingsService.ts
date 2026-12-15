@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   reportRetentionDays: 30,
   flakyMinRuns: 3,
   theme: 'dark',
+  aiTimeoutMs: 180_000,
   ai: {
     provider: 'heuristic_offline',
     apiKeyConfigured: false,
@@ -310,5 +311,9 @@ function normalizeSettings(settings: AppSettings): AppSettings {
     // Legacy mirror kept so older code paths hit the exact same gateway.
     endpoint: resolved.baseUrl,
   };
-  return { ...settings, ai, aiBaseUrl: resolved.baseUrl };
+  const requestedTimeout = Number(settings.aiTimeoutMs);
+  const aiTimeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
+    ? Math.max(1_000, Math.min(600_000, Math.floor(requestedTimeout)))
+    : DEFAULT_SETTINGS.aiTimeoutMs;
+  return { ...settings, ai, aiTimeoutMs, aiBaseUrl: resolved.baseUrl };
 }

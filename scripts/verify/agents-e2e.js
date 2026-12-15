@@ -60,7 +60,7 @@ const listZipEntries = (filePath) => {
   fs.writeFileSync(`${proj}/helpers/cartActions.ts`, `import { CHECKOUT_LABEL } from './labels';\nexport const CART_CHECKOUT_LABEL = CHECKOUT_LABEL;\n`);
   fs.writeFileSync(`${proj}/helpers/labels.ts`, `export const CHECKOUT_LABEL = 'Checkout';\nexport const TRANSITIVE_HELPER_EVIDENCE = 'transitive helper source was loaded';\n`);
   fs.writeFileSync(`${proj}/pages/CartPage.ts`, `import { Locator, Page } from '@playwright/test';\nimport { CART_CHECKOUT_LABEL } from '../helpers/cartActions';\n\nexport class CartPage {\n  readonly page: Page;\n  readonly checkoutButton: Locator;\n\n  constructor(page: Page) {\n    this.page = page;\n    this.checkoutButton = page.getByRole('button', { name: CART_CHECKOUT_LABEL });\n  }\n\n  async open() {\n    await this.page.goto('/cart');\n  }\n\n  async goToCheckout() {\n    await this.checkoutButton.click();\n  }\n}\n`);
-  fs.writeFileSync(`${proj}/tests/cart.spec.ts`, `import { test, expect } from '@playwright/test';\nimport { CartPage } from '../pages/CartPage';\n\ntest('user can reach checkout', { tag: ['@smoke', '@regression'] }, async ({ page }) => {\n  const cart = new CartPage(page);\n  await cart.open();\n  await cart.goToCheckout();\n  await expect(page).toHaveURL(/checkout/);\n});\n`);
+  fs.writeFileSync(`${proj}/tests/cart.spec.ts`, `import { test, expect } from '@playwright/test';\nimport { CartPage } from '../pages/CartPage';\n\ntest('user can reach checkout', { tag: ['@smoke', '@regression'] }, async ({ page, cartPage }: any) => {\n  await cartPage.open();\n  await cartPage.goToCheckout();\n  await expect(page).toHaveURL(/checkout/);\n});\n`);
   fs.writeFileSync(`${proj}/playwright.config.ts`, `export default { testDir: 'tests' };\n`);
 
   db.prepare(`INSERT OR REPLACE INTO projects (id,name,root_path,config_path,test_dir,playwright_version,node_version,browsers_installed,projects_configured,reporters,npm_scripts,has_ts_config,validation_status,validation_messages,created_at,last_scanned_at)
@@ -96,6 +96,12 @@ const listZipEntries = (filePath) => {
   const explorerMd = fs.readFileSync(path.join(proj, '.pacc/agents/explorer.md'), 'utf8');
   check('contract carries the five mandated sections', ['## Role & Objective','## Input Contract','## Strict Guardrails','## Output JSON Schema','## Learned Project Memory'].every((s) => explorerMd.includes(s)));
   check('hub state exposes 8 contracts with role configs', hub.contracts.length === 8 && hub.contracts.every((c) => c.config && c.config.provider));
+  const healerContractPath = path.join(proj, '.pacc/agents/healer.md');
+  const healerContract = fs.readFileSync(healerContractPath, 'utf8');
+  check('optimized healer contract includes the forensic decision matrix and safe patch rules', ['## Forensic Decision Matrix (Optimized v2)', 'application_defect', 'stale_locator', 'strict_mode_collision', 'timing_sync', 'navigation_state', 'waitForTimeout', '{ force: true }'].every((term) => healerContract.includes(term)));
+  fs.writeFileSync(healerContractPath, '# Legacy healer contract\nCustom rules that need replacement.\n');
+  const resetHealerContract = agents.resetContract('p1', 'healer');
+  check('reset contract restores the optimized v2 healer contract for an existing project', resetHealerContract.markdown.includes('## Forensic Decision Matrix (Optimized v2)') && resetHealerContract.markdown.includes('strict_mode_collision') && !resetHealerContract.markdown.includes('Legacy healer contract') && fs.readFileSync(healerContractPath, 'utf8') === resetHealerContract.markdown);
   const tierConfigs = agents.getAgentConfigs().configs;
   check(
     'fast/frontier tier suggestions still differ by role',
@@ -115,7 +121,8 @@ const listZipEntries = (filePath) => {
   const insTestResult = db.prepare(`INSERT OR REPLACE INTO test_results (
     id,execution_id,project_id,test_id,test_title,full_title,file_path,folder_path,browser,status,duration_ms,retry,error_message,stack_trace,screenshot_path,video_path,trace_path,timestamp
   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  insTestResult.run('tr-new', 'RUN-NEW2', 'p1', 'cart-checkout', 'current checkout', 'Cart > current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 1620, 0, 'Timeout waiting for the Checkout button.', 'at CartPage.goToCheckout (pages/CartPage.ts:18:9)', null, null, null, '2026-11-21T10:01:00.000Z');
+  const forensicStack = ['Error: Timeout waiting for the Checkout button.', '    at CartPage.goToCheckout (pages/CartPage.ts:18:9)', ...Array.from({ length: 30 }, (_, index) => `    at Spec.frame${index} (tests/cart.spec.ts:${index + 1}:1)`), '    at node_modules/playwright/internal.js:1:1'].join('\n');
+  insTestResult.run('tr-new', 'RUN-NEW2', 'p1', 'cart-checkout', 'current checkout', 'Cart > current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 1620, 0, 'Timeout waiting for the Checkout button.', forensicStack, null, null, null, '2026-11-21T10:01:00.000Z');
   const htmlReportDir = path.join(process.env.PACC_DATA_DIR, 'executions', 'RUN-NEW2', 'html-report');
   fs.mkdirSync(path.join(htmlReportDir, 'data'), { recursive: true });
   fs.writeFileSync(path.join(htmlReportDir, 'index.html'), '<!doctype html><title>Playwright report</title>');
@@ -151,6 +158,8 @@ const listZipEntries = (filePath) => {
   /* ── inheritance from the global AI settings (unified LLM client) ─────── */
 
   const llmRequests = [];
+  let signalAbortRequestStarted;
+  const abortRequestStarted = new Promise((resolve) => { signalAbortRequestStarted = resolve; });
   const gateway = await new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       let body = '';
@@ -171,6 +180,16 @@ const listZipEntries = (filePath) => {
           res.end(JSON.stringify(data));
         };
         const jsonReply = (obj) => json(200, { model: payload.model, choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(obj) }, finish_reason: 'stop' }] });
+        const streamReply = (obj) => {
+          const text = JSON.stringify(obj);
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          for (let offset = 0; offset < text.length; offset += 37) {
+            const chunk = text.slice(offset, offset + 37);
+            res.write(`data: ${JSON.stringify({ model: payload.model, choices: [{ index: 0, delta: { content: chunk } }] })}\n\n`);
+          }
+          res.write(`data: ${JSON.stringify({ model: payload.model, choices: [], usage: { completion_tokens: Math.ceil(text.length / 4) } })}\n\n`);
+          res.end('data: [DONE]\n\n');
+        };
         if (req.method === 'GET' && req.url.endsWith('/models')) {
           return json(200, { data: [{ id: 'global-model-x' }, { id: 'override-model-y' }, { id: 'openrouter/free' }] });
         }
@@ -191,6 +210,11 @@ const listZipEntries = (filePath) => {
           });
         }
         const allMessages = (payload.messages || []).map((message) => String(message.content || '')).join('\n');
+        if (allMessages.includes('abort this mission now')) {
+          signalAbortRequestStarted?.();
+          setTimeout(() => { if (!res.destroyed) jsonReply({ summary: 'This response should be aborted.', confidence: 0.5 }); }, 500);
+          return;
+        }
         if (allMessages.includes('Post-Run Self-Healing Patch Architect')) {
           const userMessage = (payload.messages || []).find((message) => message.role === 'user')?.content || '';
           const marker = '## Grounded latest-batch failure evidence (JSON)\n';
@@ -203,7 +227,10 @@ const listZipEntries = (filePath) => {
           const originalSnippet = source.contents.includes('await cart.goToCheckout();')
             ? 'await cart.goToCheckout();'
             : source.contents.split('\n').find((line) => line.includes('goToCheckout'))?.trim() || '';
-          return jsonReply({
+          const proposedOriginalSnippet = evidence.batchMetadata.id === 'RUN-NEW3'
+            ? originalSnippet.replace('await ', 'await   ')
+            : originalSnippet;
+          return streamReply({
             batchId: evidence.batchMetadata.id,
             overallVerdict: isApplicationDefect ? 'application_defect' : 'automation_healed',
             summary: isApplicationDefect ? 'The latest failure is a product defect, not an automation issue.' : 'Replaced the grounded checkout action and validated the affected spec.',
@@ -212,11 +239,12 @@ const listZipEntries = (filePath) => {
               testTitle: failed.title,
               specFile: failed.specFilePath,
               classification: isApplicationDefect ? 'application_defect' : 'automation_script_issue',
+              issueType: isApplicationDefect ? null : 'stale_locator',
               rootCause: isApplicationDefect ? 'The payment service returned a product-side 503.' : 'The checkout action uses a stale automation step.',
               applicationDefectDetails: isApplicationDefect ? 'The application returned HTTP 503 for checkout.' : null,
               targetFile: isApplicationDefect ? '' : failed.specFilePath,
-              originalSnippet: isApplicationDefect ? '' : originalSnippet,
-              replacementSnippet: isApplicationDefect ? '' : `${originalSnippet} // healer-validated`,
+              originalSnippet: isApplicationDefect ? '' : proposedOriginalSnippet,
+              replacementSnippet: isApplicationDefect ? '' : `${proposedOriginalSnippet} // healer-validated`,
               explanation: isApplicationDefect ? 'Escalate the application failure; test code remains unchanged.' : 'Updated the failing automation action without removing assertions.',
             }],
           });
@@ -278,6 +306,15 @@ const listZipEntries = (filePath) => {
   check('the chain completes with both agents', chainRun.steps.length === 2 && chainRun.steps.every((s) => s.status === 'done'));
   agents.saveAgentOverride('triager', { provider: 'inherit', model: 'inherit' });
 
+  let cancelledRunId = '';
+  const abortingRun = agents.runSingle({ projectId: 'p1', role: 'planner', input: 'abort this mission now' }, (channel, payload) => {
+    if (channel === 'agent:progress-event' && payload.phase === 'queued') cancelledRunId = payload.runId;
+  });
+  await abortRequestStarted;
+  const abortResult = agents.abortRun('p1', cancelledRunId);
+  const cancelledRun = await abortingRun;
+  check('active agent runs can be aborted during a provider request', abortResult.ok && cancelledRun.status === 'cancelled' && cancelledRun.steps[0].status === 'cancelled');
+
   // Targeted validation is isolated behind a deterministic npx shim; the LLM is a local mock gateway.
   const fakeBin = path.join(WORK, 'fake-bin');
   fs.mkdirSync(fakeBin, { recursive: true });
@@ -291,14 +328,23 @@ const listZipEntries = (filePath) => {
   process.env.PACC_FAKE_NPX_EXIT_CODE = '0';
 
   llmRequests.length = 0;
-  const successfulHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout failure' }, () => {});
+  const successfulAgentEvents = [];
+  const successfulHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout failure' }, (channel, payload) => successfulAgentEvents.push({ channel, payload }));
   const successfulHealingOutput = successfulHeal.steps[0].output || {};
   const successfulCase = successfulHealingOutput.cases?.[0] || {};
   const successfulHealerRequest = llmRequests.find((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('Grounded latest-batch failure evidence')));
   const healerPrompt = successfulHealerRequest?.body?.messages?.find((message) => message.role === 'user')?.content || '';
-  check('healer LLM prompt includes structured latest-batch error, stack and test metadata', /"batchMetadata"/.test(healerPrompt) && /"failedTests"/.test(healerPrompt) && /"error": "Timeout waiting for the Checkout button/.test(healerPrompt) && /"stack": "at CartPage\.goToCheckout/.test(healerPrompt) && /"duration": 1620/.test(healerPrompt));
-  check('healer LLM prompt contains the failing spec, Page Object and transitive helper sources', /"specFileContents"/.test(healerPrompt) && /"pageObjectContents"/.test(healerPrompt) && /export class CartPage/.test(healerPrompt) && /transitive helper source was loaded/.test(healerPrompt));
+  check('healer LLM prompt includes structured latest-batch error, stack and test metadata', /"batchMetadata"/.test(healerPrompt) && /"failedTests"/.test(healerPrompt) && /"error": "Timeout waiting for the Checkout button/.test(healerPrompt) && /"stack": "[^\"]*at CartPage\.goToCheckout/.test(healerPrompt) && /"duration": 1620/.test(healerPrompt));
+  check('healer prompt is compact: failing test block plus only referenced Page Object methods', /"specFileContents"/.test(healerPrompt) && /"pageObjectContents"/.test(healerPrompt) && /export class CartPage/.test(healerPrompt) && /async goToCheckout/.test(healerPrompt) && /async open/.test(healerPrompt) && !/transitive helper source was loaded/.test(healerPrompt));
+  check('healer keeps at most the top 25 relevant stack frames and filters node_modules', (healerPrompt.match(/at (?:CartPage|Spec\.frame)/g) || []).length === 25 && !/node_modules\/playwright\/internal/.test(healerPrompt));
+  const completedStages = ['inspect', 'diagnose', 'patch', 'validate', 'report'];
+  check('healer mission records all five granular stages with completion and duration', completedStages.every((id) => successfulHeal.missionStages?.find((stage) => stage.id === id)?.status === 'completed' && Number.isFinite(successfulHeal.missionStages?.find((stage) => stage.id === id)?.durationMs)));
+  const stageEvents = successfulAgentEvents.filter((event) => event.channel === 'agent:progress-event' && event.payload?.stageId);
+  check('five-stage status and timing updates travel over the agent progress event pathway', completedStages.every((id) => stageEvents.some((event) => event.payload.stageId === id && event.payload.stageStatus === 'completed' && Number.isFinite(event.payload.stageDurationMs))));
+  const healerStreamEvents = successfulAgentEvents.filter((event) => event.channel === 'agent:stream-event').map((event) => event.payload);
+  check('streamed healer output is emitted with chunk, token count, elapsed time, provider, model and attempt', healerStreamEvents.length > 1 && healerStreamEvents.every((event) => typeof event.chunk === 'string' && event.tokenCount > 0 && Number.isFinite(event.elapsedMs) && event.provider === 'openai-compatible' && event.model === 'global-model-x' && event.attempt === 1) && healerStreamEvents.map((event) => event.chunk).join('').includes('"overallVerdict"'));
   check('healer applies a grounded exact-snippet patch and targeted validation passes', successfulHeal.status === 'completed' && successfulCase.codeUpdatedInProject === true && successfulCase.validationStatus === 'PASSED' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8').includes('// healer-validated'));
+  check('healer preserves spec assertions and keeps Page Object assertions out of the POM', /expect\(page\)\.toHaveURL/.test(fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8')) && !/\b(?:expect|assert)\s*\(/.test(fs.readFileSync(`${proj}/pages/CartPage.ts`, 'utf8')));
   check('healer creates a timestamped .bak before writing the project file', successfulCase.backupFilePath && successfulCase.backupFilePath.startsWith(path.join(proj, '.pw-control-center-backups')) && fs.existsSync(successfulCase.backupFilePath));
   check('targeted validation invokes npx playwright test with the failing spec', /playwright test tests\/cart\.spec\.ts/.test(fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8')));
   const pdfPath = path.join(process.env.PACC_DATA_DIR, 'healing-reports', successfulHeal.runId, successfulHealingOutput.reportArtifacts.pdfFileName);
@@ -318,6 +364,21 @@ const listZipEntries = (filePath) => {
   const zipResponse = await fetch(`http://127.0.0.1:${bridgePort}/api/healing-reports/${successfulHeal.runId}/bundle.zip`);
   const htmlResponse = await fetch(`http://127.0.0.1:${bridgePort}/reports/RUN-NEW2/index.html`);
   check('LocalBridgeServer serves the authenticated-run PDF/ZIP endpoints and archived HTML report', pdfResponse.status === 200 && pdfResponse.headers.get('content-type') === 'application/pdf' && zipResponse.status === 200 && zipResponse.headers.get('content-type') === 'application/zip' && htmlResponse.status === 200);
+  const bridgeEvents = await new Promise((resolve, reject) => {
+    const request = http.get(`http://127.0.0.1:${bridgePort}/api/events`, (response) => resolve({ request, response }));
+    request.on('error', reject);
+  });
+  let bridgeEventText = '';
+  bridgeEvents.response.on('data', (chunk) => { bridgeEventText += chunk.toString('utf8'); });
+  const bridgeRunResponse = await fetch(`http://127.0.0.1:${bridgePort}/api/rpc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method: 'runAgent', args: [{ projectId: 'p1', role: 'planner', input: 'verify remote live event transport' }] }),
+  });
+  const bridgeRun = await bridgeRunResponse.json();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  bridgeEvents.request.destroy();
+  check('remote LocalBridge SSE delivers agent progress and live token events to browser clients', bridgeRun.ok === true && bridgeEventText.includes('"channel":"agent:progress-event"') && bridgeEventText.includes('"channel":"agent:stream-event"') && bridgeEventText.includes('"tokenCount"') && bridgeEventText.includes('"elapsedMs"'));
   await new Promise((resolve) => bridge.server.close(resolve));
 
   // A second newest batch makes validation fail; every applied source change must roll back.
@@ -325,11 +386,14 @@ const listZipEntries = (filePath) => {
   insTestResult.run('tr-new3', 'RUN-NEW3', 'p1', 'cart-checkout-timeout', 'checkout timed out', 'Cart > checkout timed out', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'timedOut', 120000, 0, 'Test timed out after 120000ms.', 'at CartPage.goToCheckout (pages/CartPage.ts:18:9)', null, null, null, '2026-11-22T10:01:00.000Z');
   const sourceBeforeRollback = fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8');
   process.env.PACC_FAKE_NPX_EXIT_CODE = '1';
-  const rolledBackHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout timeout' }, () => {});
+  const rolledBackEvents = [];
+  const rolledBackHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout timeout' }, (channel, payload) => rolledBackEvents.push({ channel, payload }));
   const rolledBackCase = rolledBackHeal.steps[0].output?.cases?.[0] || {};
   check('timedOut rows are included in latest-batch healing', rolledBackHeal.steps[0].output?.failedTests?.some((test) => test.title === 'checkout timed out' && test.duration === 120000));
+  check('whitespace-normalized source snippets are uniquely matched before patching', /await {3}cartPage\.goToCheckout/.test(rolledBackCase.originalSnippet || '') && rolledBackCase.validationStatus === 'FAILED_ROLLED_BACK' && rolledBackEvents.some((event) => event.channel === 'agent:progress-event' && /whitespace-normalized grounded patch/.test(event.payload?.message || '')));
   check('failed targeted validation restores the file and marks FAILED_ROLLED_BACK', rolledBackCase.codeUpdatedInProject === false && rolledBackCase.validationStatus === 'FAILED_ROLLED_BACK' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeRollback);
   check('validation failure log is surfaced with the automatic rollback', /Synthetic Playwright failure log/.test(rolledBackCase.validationLog || '') && rolledBackCase.backupFilePath && fs.existsSync(rolledBackCase.backupFilePath));
+  check('isolated Playwright stdout and stderr are emitted live with the validate stage tag', successfulAgentEvents.some((event) => event.channel === 'agent:progress-event' && event.payload?.stageId === 'validate' && event.payload?.outputStream === 'stdout' && /Synthetic Playwright validation output/.test(event.payload.message || '')) && rolledBackEvents.some((event) => event.channel === 'agent:progress-event' && event.payload?.stageId === 'validate' && event.payload?.outputStream === 'stderr' && /Synthetic Playwright failure log/.test(event.payload.message || '')));
 
   // Product defects are highlighted as findings and must never trigger source writes or validation.
   insBatch.run('RUN-NEW4', 'p1', 'latest application outage', 'full', 'staging', '["chromium"]', null, 'failed', 1, 0, 1, 0, 0, 0, '2026-11-23T10:00:00.000Z', '2026-11-23T10:02:00.000Z', 120000, '', '');

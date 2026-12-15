@@ -265,6 +265,7 @@ const agentOverrideCalls = [];
 const agentRunCalls = [];
 const healingDownloadCalls = [];
 const healingHtmlOpenCalls = [];
+const agentContractResetCalls = [];
 const agentConfigPayload = () => ({
   globalAi: { ...agentGlobalAi },
   configs: Object.fromEntries(
@@ -296,6 +297,7 @@ const agentConfigPayload = () => ({
 });
 
 const healingProgressCbs = new Set();
+const agentStreamCbs = new Set();
 const executionCompletedCbs = new Set();
 const terminalLogCbs = new Set();
 const previewCalls = [];
@@ -448,6 +450,10 @@ const mock = {
     })),
   }),
   saveAgentContract: async (_id, role, markdown) => ({ role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown, sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } }),
+  resetAgentContract: async (projectId, role) => {
+    agentContractResetCalls.push({ projectId, role });
+    return { role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown: '# Optimized v2 Contract', sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } };
+  },
   saveAgentConfig: async (config) => ({ [config.role]: config }),
   getAgentConfigs: async () => agentConfigPayload(),
   saveAgentOverride: async (role, override) => {
@@ -470,13 +476,13 @@ const mock = {
       confidence: 0.92,
       cases: [
         {
-          testTitle: 'checkout flow', specFile: 'tests/checkout.spec.ts', classification: 'automation_script_issue',
+          testTitle: 'checkout flow', specFile: 'tests/checkout.spec.ts', classification: 'automation_script_issue', issueType: 'strict_mode_collision',
           rootCause: 'The checkout action used an ambiguous locator.', applicationDefectDetails: null,
           targetFile: 'tests/checkout.spec.ts', originalSnippet: "page.getByText('Checkout')", replacementSnippet: "page.getByRole('button', { name: 'Checkout' }).first()",
           explanation: 'Scoped the action to the checkout button.', codeUpdatedInProject: true, validationStatus: 'PASSED', validationDurationMs: 1870,
         },
         {
-          testTitle: 'payment service outage', specFile: 'tests/payment.spec.ts', classification: 'application_defect',
+          testTitle: 'payment service outage', specFile: 'tests/payment.spec.ts', classification: 'application_defect', issueType: null,
           rootCause: 'The application returned HTTP 503.', applicationDefectDetails: 'Checkout API returned 503; product behavior requires investigation.',
           targetFile: '', originalSnippet: '', replacementSnippet: '', explanation: 'No test code was modified.', codeUpdatedInProject: false, validationStatus: 'NOT_RUN',
         },
@@ -489,6 +495,13 @@ const mock = {
     return {
       runId: req.role === 'healer' ? 'AGENT-HEALER-0003' : 'AGENT-TEST-0001',
       projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input,
+      ...(req.role === 'healer' ? { missionStages: [
+        { id: 'inspect', status: 'completed', durationMs: 12, message: 'Latest batch inspected.' },
+        { id: 'diagnose', status: 'completed', durationMs: 850, message: 'Forensic diagnosis complete.' },
+        { id: 'patch', status: 'completed', durationMs: 40, message: 'Backup and patch complete.' },
+        { id: 'validate', status: 'completed', durationMs: 1870, message: 'Targeted validation passed.' },
+        { id: 'report', status: 'completed', durationMs: 70, message: 'Reports generated.' },
+      ] } : {}),
       steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: healerOutput || { summary: 'offline' } }],
     };
   },
@@ -501,6 +514,7 @@ const mock = {
   },
   openHealingHtmlReport: async (batchId) => { healingHtmlOpenCalls.push(batchId); return true; },
   onAgentProgress: () => () => {},
+  onAgentStream: (cb) => { agentStreamCbs.add(cb); return () => agentStreamCbs.delete(cb); },
   listProposals: async () => proposalList,
   analyzeBatchFailures: async () => [FAILURE],
   generateHealingProposal: async () => {
@@ -834,6 +848,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   nav('Settings'); await flush(300);
   const providerSelect = window.document.querySelector('[data-testid="ai-provider-select"]');
   check('AI provider dropdown renders', !!providerSelect);
+  check('AI request timeout is configurable in seconds with the 180-second default', Number(testid('ai-timeout-seconds')?.value) === 180);
   const providerLabels = providerSelect ? [...providerSelect.options].map((o) => (o.textContent || '').trim()) : [];
   check(
     'provider dropdown offers Gemini, OpenAI-compatible and Ollama',
@@ -1104,6 +1119,22 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   const healingCard = testid('healing-result-card');
   const successfulHealingCase = testid('healing-case');
   check('healer result card renders the run id and mixed verdict summary', !!healingCard && healingCard.dataset.runId === 'AGENT-HEALER-0003' && /One automation patch passed validation/.test(healingCard.textContent || ''));
+  const missionControl = testid('agent-mission-control');
+  check('Mission Control renders a five-stage healer stepper with durations', !!missionControl && ['inspect', 'diagnose', 'patch', 'validate', 'report'].every((stage) => !!testid(`agent-mission-stage-${stage}`)) && /1\.9 s/.test(testid('agent-mission-stage-validate')?.textContent || ''));
+  check('Mission Control splits live AI diagnosis from Playwright validation output', !!testid('agent-live-ai-pane') && !!testid('agent-live-validation-pane') && !!testid('agent-mission-timer'));
+  for (const cb of agentStreamCbs) {
+    cb({ runId: 'AGENT-HEALER-0003', projectId: 'p1', stepIndex: 0, role: 'healer', chunk: 'discarded partial attempt', tokenCount: 7, elapsedMs: 4000, provider: 'openai-compatible', model: 'openrouter/free', attempt: 1, timestamp: new Date().toISOString() });
+    cb({ runId: 'AGENT-HEALER-0003', projectId: 'p1', stepIndex: 0, role: 'healer', chunk: 'retry attempt output', tokenCount: 4, elapsedMs: 700, provider: 'openai-compatible', model: 'openrouter/free', attempt: 2, timestamp: new Date().toISOString() });
+  }
+  await flush(100);
+  check('Mission Control shows the current retry attempt without duplicating timed-out partial output', /retry attempt output/.test(testid('agent-live-ai-output')?.textContent || '') && !/discarded partial attempt/.test(testid('agent-live-ai-output')?.textContent || '') && /~4 tokens/.test(testid('agent-live-ai-pane')?.textContent || ''));
+  const healerContractTab = testid('agent-role-healer');
+  if (healerContractTab) { click(healerContractTab); await flush(100); }
+  const resetHealerContractButton = testid('agent-reset-healer-contract-v2');
+  check('Mission Control exposes the optimized healer contract reset', !!resetHealerContractButton && /Reset to Optimized v2 Contract/.test(resetHealerContractButton.textContent || ''));
+  if (resetHealerContractButton) { click(resetHealerContractButton); await flush(100); }
+  check('the healer contract reset button invokes its project-scoped bridge', agentContractResetCalls.some((call) => call.projectId === 'p1' && call.role === 'healer'));
+  check('Mission Control retains the application-defect alert without proposing test edits', !!testid('agent-mission-application-defects') && /no test code changed/i.test(testid('agent-mission-application-defects')?.textContent || ''));
   check('healer card shows classification, validation duration, updated path and before/after diff', !!successfulHealingCase && /Automation Healed & Updated/.test(successfulHealingCase.textContent || '') && /Validated: Passed in 1\.87s/.test(successfulHealingCase.textContent || '') && /tests\/checkout\.spec\.ts/.test(testid('healing-updated-path')?.textContent || '') && /getByText\('Checkout'\)/.test(testid('healing-code-diff')?.textContent || '') && /getByRole\('button'/.test(testid('healing-code-diff')?.textContent || ''));
   const defectCard = [...window.document.querySelectorAll('[data-testid="healing-case"]')].find((node) => /payment service outage/.test(node.textContent || ''));
   check('application defect is prominently highlighted without a test-code diff', !!defectCard && /Application Defect Highlighted/.test(defectCard.textContent || '') && /Application defect — no test code changed/.test(defectCard.textContent || '') && !defectCard.querySelector('[data-testid="healing-code-diff"]'));

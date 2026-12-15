@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import { randomUUID as uuidv4 } from 'crypto';
+import treeKill from 'tree-kill';
 import { getDb, getLatestBatchRow, listFailureRowsForBatch } from '../database/db';
 import { SettingsService } from './SettingsService';
 import { applyPlannedWrites, unifiedDiff } from './changeApplier';
@@ -22,7 +23,11 @@ import {
   AgentResolvedConfig,
   AgentDecisionRequest,
   AgentDecisionResult,
+  AgentEvent,
   AgentHubState,
+  AgentMissionStageId,
+  AgentMissionStageSnapshot,
+  AgentMissionStageStatus,
   AgentProgressEvent,
   AgentProvider,
   AgentRole,
@@ -71,6 +76,7 @@ const HEALER_JSON_SCHEMA = {
       testTitle: 'string',
       specFile: 'string',
       classification: "'automation_script_issue'|'application_defect'",
+      issueType: "'stale_locator'|'strict_mode_collision'|'timing_sync'|'navigation_state'|'other'|null",
       rootCause: 'string',
       applicationDefectDetails: 'string | null',
       targetFile: 'string',
@@ -221,15 +227,18 @@ const AGENT_META: AgentMeta[] = [
     role: 'healer',
     title: 'Post-Run Self-Healing Patch Architect',
     objective:
-      'Analyze every failure in the latest execution batch using its test errors, stack traces, spec source and imported Page Objects/helpers. Distinguish automation-script issues from genuine application defects, then propose exact minimal snippet replacements that can be backed up, applied, and validated against the affected Playwright spec.',
-    inputContract: 'Latest execution batch metadata + every failed/timed-out test + the complete failing spec and its imported Page Object/helper source files.',
+      'Forensically analyze every failure in the latest execution batch using the error, top relevant stack frames, failing test block and referenced Page Object methods. Separate proven application defects from automation-only failures, classify automation causes, and synthesize exact minimal grounded snippet replacements for safe targeted validation.',
+    inputContract: 'Latest execution batch metadata + every failed/timed-out test + the failing test(...) block + only the referenced Page Object methods and relevant stack frames.',
     guardrails: [
       'Use only the single latest execution batch supplied in the prompt; never use historical failures.',
       'Never weaken or delete business assertions to make a test pass.',
-      'No sleeps — use web-first assertions and proper waits.',
+      'No sleeps: never emit waitForTimeout; use web-first assertions, locator auto-waiting, and event-based synchronization.',
+      'Never emit { force: true }; repair the selector/state evidence instead.',
       'Only target a file supplied in the prompt; targetFile and specFile must be project-relative.',
-      'Use exact, unique originalSnippet text from targetFile and provide a non-empty replacementSnippet.',
-      'If the evidence indicates a genuine product defect, classify application_defect and do not propose a test-code change.',
+      'Ground originalSnippet in targetFile exactly; a whitespace-normalized match may be used only when the exact snippet differs by whitespace and still resolves uniquely.',
+      'If a POM is changed, edit only locator/action/wait methods; keep expect/assert assertions in test(...) specs only.',
+      'If the evidence indicates a genuine product defect, classify application_defect, set issueType to null, and do not propose a test-code change.',
+      'Automation issues must select stale_locator, strict_mode_collision, timing_sync, navigation_state, or other using the forensic matrix.',
       'Return exactly the required JSON object with one case for each analyzed failed test; no Markdown or prose.',
     ],
     schema: HEALER_JSON_SCHEMA,
@@ -318,7 +327,253 @@ interface PlaywrightValidationResult {
   durationMs: number;
   exitCode: number | null;
   timedOut: boolean;
+  aborted?: boolean;
   log: string;
+}
+
+const HEALER_MISSION_STAGES: AgentMissionStageId[] = ['inspect', 'diagnose', 'patch', 'validate', 'report'];
+const HEALER_ISSUE_TYPES = new Set(['stale_locator', 'strict_mode_collision', 'timing_sync', 'navigation_state', 'other']);
+
+function abortError(): Error {
+  const error = new Error('Agent run cancelled by user.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+function findClosingBrace(source: string, openIndex: number): number {
+  let depth = 0;
+  let quote = '';
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (lineComment) {
+      if (char === '\n') lineComment = false;
+      continue;
+    }
+    if (blockComment) {
+      if (char === '*' && next === '/') { blockComment = false; index += 1; }
+      continue;
+    }
+    if (quote) {
+      if (escaped) { escaped = false; continue; }
+      if (char === '\\') { escaped = true; continue; }
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '/' && next === '/') { lineComment = true; index += 1; continue; }
+    if (char === '/' && next === '*') { blockComment = true; index += 1; continue; }
+    if (char === "'" || char === '"' || char === '`') { quote = char; continue; }
+    if (char === '{') depth += 1;
+    if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function findClosingParen(source: string, openIndex: number): number {
+  let depth = 0;
+  let quote = '';
+  let escaped = false;
+  for (let index = openIndex; index < source.length; index += 1) {
+    const char = source[index];
+    if (quote) {
+      if (escaped) { escaped = false; continue; }
+      if (char === '\\') { escaped = true; continue; }
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') { quote = char; continue; }
+    if (char === '(') depth += 1;
+    if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function extractFailingTestBlock(source: string, title: string): string | null {
+  const testCalls = Array.from(source.matchAll(/\b(?:test|it)(?:\.(?:only|skip|fixme|fail|slow))?\s*\(/g));
+  const blocks = testCalls.flatMap((match) => {
+    const start = match.index ?? -1;
+    if (start < 0) return [];
+    const callEnd = start + match[0].length;
+    const firstString = /(['"])(.*?)\1/.exec(source.slice(callEnd, Math.min(source.length, callEnd + 1000)));
+    const blockTitle = firstString?.[2] || '';
+    const titleOffset = source.indexOf('=>', callEnd);
+    const functionOffset = source.indexOf('function', callEnd);
+    const callbackOffset = titleOffset >= 0 && (functionOffset < 0 || titleOffset < functionOffset) ? titleOffset : functionOffset;
+    if (callbackOffset < 0) return [];
+    const open = source.indexOf('{', callbackOffset);
+    if (open < 0) return [];
+    const close = findClosingBrace(source, open);
+    if (close < 0) return [];
+    let end = close + 1;
+    while (end < source.length && /\s/.test(source[end])) end += 1;
+    if (source.slice(end, end + 2) === ');') end += 2;
+    else if (source[end] === ')') end += 1;
+    return [{ title: blockTitle, text: source.slice(start, end) }];
+  });
+  if (!blocks.length) return null;
+  const normalizedTitle = String(title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const matching = blocks.find((block) => {
+    const candidate = block.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    return candidate && (normalizedTitle.includes(candidate) || candidate.includes(normalizedTitle));
+  });
+  return (matching || blocks[0]).text;
+}
+
+function extractPageObjectMethod(source: string, methodName: string): string | null {
+  const methodPattern = /(?:^|\n)\s*(?:(?:public|private|protected|static|async|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\s*\(/gm;
+  for (const match of source.matchAll(methodPattern)) {
+    if (match[1] !== methodName) continue;
+    const openParen = source.indexOf('(', match.index ?? 0);
+    const closeParen = findClosingParen(source, openParen);
+    if (closeParen < 0) continue;
+    const openBrace = source.indexOf('{', closeParen + 1);
+    if (openBrace < 0) continue;
+    const closeBrace = findClosingBrace(source, openBrace);
+    if (closeBrace < 0) continue;
+    const start = match.index ?? 0;
+    return source.slice(start, closeBrace + 1);
+  }
+  return null;
+}
+
+function compactStack(stack: string): string {
+  const lines = String(stack || '').split(/\r?\n/).map((line) => line.trimEnd()).filter(Boolean);
+  const frames = lines.filter((line) => /^\s*at\s/.test(line));
+  const relevant = frames.filter((line) => !/(?:node_modules|node:internal|internal\/process|\bnode:)/i.test(line));
+  const chosen = (relevant.length ? relevant : frames).slice(0, 25);
+  const leading = lines.find((line) => !frames.includes(line));
+  return [leading, ...chosen].filter(Boolean).join('\n').slice(0, 10_000);
+}
+
+function compactHealingEvidence(evidence: HealingEvidencePayload): HealingEvidencePayload {
+  const sourceByPath = new Map(evidence.specFileContents.map((source) => [source.specFilePath, source.contents]));
+  const compactSpecs: HealingEvidencePayload['specFileContents'] = [];
+  for (const specPath of new Set(evidence.failedTests.map((test) => test.specFilePath))) {
+    const source = sourceByPath.get(specPath);
+    if (!source) continue;
+    const testBlocks = evidence.failedTests
+      .filter((test) => test.specFilePath === specPath)
+      .map((test) => `// Grounded failing test: ${test.title}\n${extractFailingTestBlock(source, test.title) || '// Could not isolate test block from source.'}`);
+    compactSpecs.push({ specFilePath: specPath, contents: testBlocks.join('\n\n').slice(0, 40_000) });
+  }
+
+  const instanceTypes = new Map<string, Set<string>>();
+  for (const spec of compactSpecs) {
+    for (const match of spec.contents.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*new\s+([A-Za-z_$][\w$]*)\b/g)) {
+      const variables = instanceTypes.get(match[2]) ?? new Set<string>();
+      variables.add(match[1]);
+      instanceTypes.set(match[2], variables);
+    }
+  }
+  const pageObjectSources = evidence.pageObjectContents.filter((item) => {
+    const normalizedPath = item.filePath.replace(/\\/g, '/');
+    return /(?:^|\/)(?:pages?|poms?|page[-_]?objects?)(?:\/|$)/i.test(normalizedPath) ||
+      /(?:page|pageobject)s?\.(?:tsx?|jsx?)$/i.test(normalizedPath) ||
+      /\bclass\s+[A-Za-z_$][\w$]*(?:Page|PageObject)\b/.test(item.contents);
+  });
+  const neededMethods = new Set<string>(['constructor']);
+  for (const spec of compactSpecs) {
+    for (const match of spec.contents.matchAll(/\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+      const [variableName, methodName] = [match[1], match[2]];
+      const constructedPageObject = Array.from(instanceTypes.values()).some((variables) => variables.has(variableName));
+      const referencedPageObjectMethod = pageObjectSources.some((item) => Boolean(extractPageObjectMethod(item.contents, methodName)));
+      if (constructedPageObject || referencedPageObjectMethod) neededMethods.add(methodName);
+    }
+  }
+
+  const compactPages = pageObjectSources.flatMap((item) => {
+    const classMatch = item.contents.match(/(?:export\s+)?(?:default\s+)?class\s+[A-Za-z_$][^\n{]*\{/);
+    const selected = Array.from(neededMethods)
+      .map((method) => extractPageObjectMethod(item.contents, method))
+      .filter((value): value is string => Boolean(value));
+    if (!selected.length) return [];
+    const unique = Array.from(new Set(selected));
+    return [{ filePath: item.filePath, contents: `${classMatch?.[0] || ''}\n${unique.join('\n\n')}\n}`.slice(0, 30_000) }];
+  });
+
+  return {
+    batchMetadata: evidence.batchMetadata,
+    failedTests: evidence.failedTests.map((test) => ({ ...test, error: String(test.error || '').slice(0, 8_000), stack: compactStack(test.stack) })),
+    specFileContents: compactSpecs,
+    pageObjectContents: compactPages,
+    // Keep the complete allowlist even though only the relevant source slices are prompted.
+    allowedSourceFiles: evidence.allowedSourceFiles,
+  };
+}
+
+function normalizeWhitespaceWithOffsets(value: string): { normalized: string; starts: number[]; ends: number[] } {
+  let normalized = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (/\s/.test(char)) {
+      if (!normalized || normalized.endsWith(' ')) {
+        if (normalized.endsWith(' ')) ends[ends.length - 1] = index + 1;
+        continue;
+      }
+      normalized += ' ';
+      starts.push(index);
+      ends.push(index + 1);
+    } else {
+      normalized += char;
+      starts.push(index);
+      ends.push(index + 1);
+    }
+  }
+  if (normalized.endsWith(' ')) {
+    normalized = normalized.slice(0, -1);
+    starts.pop();
+    ends.pop();
+  }
+  return { normalized, starts, ends };
+}
+
+function locateUniqueSnippet(source: string, snippet: string): { start: number; end: number; count: number; mode: 'exact' | 'whitespace-normalized' } {
+  const exactMatches: number[] = [];
+  let cursor = 0;
+  while (true) {
+    const found = source.indexOf(snippet, cursor);
+    if (found < 0) break;
+    exactMatches.push(found);
+    cursor = found + Math.max(snippet.length, 1);
+  }
+  if (exactMatches.length) {
+    return { start: exactMatches[0], end: exactMatches[0] + snippet.length, count: exactMatches.length, mode: 'exact' };
+  }
+
+  const haystack = normalizeWhitespaceWithOffsets(source);
+  const needle = normalizeWhitespaceWithOffsets(snippet).normalized;
+  const normalizedMatches: Array<{ start: number; end: number }> = [];
+  if (needle) {
+    let offset = 0;
+    while (true) {
+      const found = haystack.normalized.indexOf(needle, offset);
+      if (found < 0) break;
+      const last = found + needle.length - 1;
+      normalizedMatches.push({ start: haystack.starts[found], end: haystack.ends[last] });
+      offset = found + 1;
+    }
+  }
+  return {
+    start: normalizedMatches[0]?.start ?? -1,
+    end: normalizedMatches[0]?.end ?? -1,
+    count: normalizedMatches.length,
+    mode: 'whitespace-normalized',
+  };
 }
 
 function metaFor(role: AgentRole): AgentMeta {
@@ -342,6 +597,27 @@ function buildContractMarkdown(meta: AgentMeta): string {
     ``,
     meta.inputContract,
     ``,
+    ...(meta.role === 'healer'
+      ? [
+          `## Forensic Decision Matrix (Optimized v2)`,
+          ``,
+          `Classify from the latest-batch evidence before proposing any edit. If product behavior is demonstrably broken, choose application_defect; otherwise choose automation_script_issue and one issueType. When evidence is ambiguous, do not patch and state the uncertainty.`,
+          ``,
+          `| Finding | Required classification | Evidence / safe response |`,
+          `| --- | --- | --- |`,
+          `| Application/API behavior violates the expected product contract (for example a reproducible 4xx/5xx, missing business behavior, or incorrect rendered state) | application_defect; issueType=null | Report evidence only; targetFile, originalSnippet, and replacementSnippet must be empty; PACC must not edit or validate test code. |`,
+          `| Selector no longer identifies the intended element | automation_script_issue; issueType=stale_locator | Verify the current Page Object and use a grounded semantic locator; keep the action/assertion in its proper layer. |`,
+          `| Locator resolves to multiple elements / strict-mode collision | automation_script_issue; issueType=strict_mode_collision | Scope by role/name/container or a stable relationship; never silence ambiguity with .first(), .nth(), or force. |`,
+          `| Async work, network response, or render synchronization races | automation_script_issue; issueType=timing_sync | Use Playwright auto-waiting, web-first expect(), response/event waits, or expect.poll(); never sleep. |`,
+          `| Wrong route, redirect, modal, or navigation lifecycle state | automation_script_issue; issueType=navigation_state | Ground a route/state transition and wait for its observable URL or UI condition. |`,
+          `| Automation cause is proven but does not fit the four named patterns | automation_script_issue; issueType=other | Explain the evidence and propose only a minimal grounded edit. |`,
+          ``,
+          `## Grounded Patch Protocol`,
+          ``,
+          `Return an exact source snippet and one minimal replacement. PACC applies an exact unique match first, then permits a unique whitespace-normalized fallback. Create a backup before writing and validate only the affected spec in isolation; a failed validation is rolled back. Preserve every assertion. Page Objects may own locators, actions, and waits but never expect/assert; test(...) specs own assertions. Never add waitForTimeout or { force: true }.`,
+          ``,
+        ]
+      : []),
     `## Strict Guardrails`,
     ``,
     ...meta.guardrails.map((g) => `- ${g}`),
@@ -497,6 +773,8 @@ function coerceNumber(value: unknown): number | undefined {
 export class AgentOrchestratorService {
   /** In-memory run log per project (also persisted to `.pacc/runs/*.json`). */
   private runs = new Map<string, AgentRunResult[]>();
+  /** Active provider/validation controllers, keyed by opaque run id for Mission Control abort. */
+  private activeRuns = new Map<string, { projectId: string; controller: AbortController }>();
   /** Unified LLM client — agents inherit the global AI settings unless overridden. */
   private readonly llm: LlmClientService;
   private readonly healingReports: HealingReportExportService;
@@ -660,6 +938,25 @@ export class AgentOrchestratorService {
     return this.buildContract(projectId, meta, next, this.roleConfigs()[meta.role]);
   }
 
+  /** Replaces an existing project contract with the built-in optimized contract v2. */
+  resetContract(projectId: string, role: AgentRole): AgentContract {
+    const meta = metaFor(role);
+    const { root } = readProject(projectId);
+    const file = assertPathWithinRoot(root, path.join(root, AGENTS_DIR, `${meta.role}.md`));
+    ensureDirSync(path.dirname(file));
+    const markdown = buildContractMarkdown(meta);
+    fs.writeFileSync(file, markdown, 'utf-8');
+    return this.buildContract(projectId, meta, markdown, this.roleConfigs()[meta.role]);
+  }
+
+  /** Request cooperative cancellation for one active run owned by the given project. */
+  abortRun(projectId: string, runId: string): { ok: boolean; message: string } {
+    const active = this.activeRuns.get(String(runId || ''));
+    if (!active || active.projectId !== projectId) return { ok: false, message: 'No active agent run was found to abort.' };
+    active.controller.abort();
+    return { ok: true, message: `Cancellation requested for ${runId}.` };
+  }
+
   private buildContract(projectId: string, meta: AgentMeta, markdown: string, config: AgentRoleConfig): AgentContract {
     const { root } = readProject(projectId);
     const absolutePath = path.join(root, AGENTS_DIR, `${meta.role}.md`);
@@ -760,9 +1057,16 @@ export class AgentOrchestratorService {
 
   /* ── execution ──────────────────────────────────────────────────────── */
 
-  private emitFactory(emit: (channel: string, payload: AgentProgressEvent) => void, run: AgentRunResult) {
-    return (stepIndex: number, role: AgentRole, phase: AgentProgressEvent['phase'], message: string) => {
+  private emitFactory(emit: (channel: string, payload: AgentEvent) => void, run: AgentRunResult) {
+    return (
+      stepIndex: number,
+      role: AgentRole,
+      phase: AgentProgressEvent['phase'],
+      message: string,
+      details: Partial<AgentProgressEvent> = {}
+    ) => {
       emit('agent:progress-event', {
+        ...details,
         runId: run.runId,
         projectId: run.projectId,
         stepIndex,
@@ -774,16 +1078,53 @@ export class AgentOrchestratorService {
     };
   }
 
+  private reportMissionStage(
+    run: AgentRunResult,
+    progress: ReturnType<AgentOrchestratorService['emitFactory']>,
+    stepIndex: number,
+    role: AgentRole,
+    stageId: AgentMissionStageId,
+    status: AgentMissionStageStatus,
+    message: string
+  ): void {
+    const now = new Date();
+    const previous = run.missionStages?.find((stage) => stage.id === stageId);
+    const startedAt = status === 'running' ? previous?.startedAt || now.toISOString() : previous?.startedAt;
+    const finishedAt = status === 'running' || status === 'pending' ? undefined : now.toISOString();
+    const durationMs = startedAt && finishedAt
+      ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
+      : undefined;
+    const next: AgentMissionStageSnapshot = {
+      id: stageId,
+      status,
+      ...(startedAt ? { startedAt } : {}),
+      ...(finishedAt ? { finishedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      message,
+    };
+    const stages = run.missionStages ?? HEALER_MISSION_STAGES.map((id) => ({ id, status: 'pending' as const }));
+    run.missionStages = [...stages.filter((stage) => stage.id !== stageId), next]
+      .sort((a, b) => HEALER_MISSION_STAGES.indexOf(a.id) - HEALER_MISSION_STAGES.indexOf(b.id));
+    this.remember(run);
+    progress(stepIndex, role, 'response', message, {
+      stageId,
+      stageStatus: status,
+      ...(startedAt ? { stageStartedAt: startedAt } : {}),
+      ...(finishedAt ? { stageFinishedAt: finishedAt } : {}),
+      ...(durationMs !== undefined ? { stageDurationMs: durationMs } : {}),
+    });
+  }
+
   async runSingle(
     request: AgentTaskRequest,
-    emit: (channel: string, payload: AgentProgressEvent) => void
+    emit: (channel: string, payload: AgentEvent) => void
   ): Promise<AgentRunResult> {
     return this.execute(request.projectId, 'single', [request.role], request.input, request.targetPaths, emit);
   }
 
   async runWorkflow(
     request: AgentWorkflowRequest,
-    emit: (channel: string, payload: AgentProgressEvent) => void
+    emit: (channel: string, payload: AgentEvent) => void
   ): Promise<AgentRunResult> {
     if (!request.roles?.length) throw new Error('Pick at least one agent for the workflow.');
     return this.execute(request.projectId, 'chain', request.roles, request.input, request.targetPaths, emit);
@@ -795,15 +1136,12 @@ export class AgentOrchestratorService {
     roles: AgentRole[],
     input: string,
     targetPaths: string[] | undefined,
-    emit: (channel: string, payload: AgentProgressEvent) => void
+    emit: (channel: string, payload: AgentEvent) => void
   ): Promise<AgentRunResult> {
     const { root, name } = readProject(projectId);
     this.ensureContracts(root);
-    // Both latest-batch agents share one grounded, immutable snapshot for the duration of a run.
-    const healingEvidence = roles.some((role) => role === 'healer' || role === 'triager')
-      ? this.loadLatestHealingEvidence(projectId, root)
-      : null;
-
+    const healerIndex = roles.indexOf('healer');
+    const controller = new AbortController();
     const run: AgentRunResult = {
       runId: `AGENT-${Date.now().toString(36).toUpperCase()}-${uuidv4().slice(0, 4).toUpperCase()}`,
       projectId,
@@ -819,19 +1157,49 @@ export class AgentOrchestratorService {
       status: 'running',
       startedAt: new Date().toISOString(),
       input,
+      ...(healerIndex >= 0
+        ? { missionStages: HEALER_MISSION_STAGES.map((id) => ({ id, status: 'pending' as const })) }
+        : {}),
     };
+    this.activeRuns.set(run.runId, { projectId, controller });
     this.remember(run);
     const progress = this.emitFactory(emit, run);
-    roles.forEach((role, i) => progress(i, role, 'queued', `${metaFor(role).title} queued`));
+    roles.forEach((role, index) => progress(index, role, 'queued', `${metaFor(role).title} queued`));
 
-    let context = this.projectContext(projectId, root, name, input, targetPaths);
+    let healingEvidence: HealingEvidencePayload | null = null;
+    let activeRole: AgentRole = roles[0];
+    let activeStepIndex = 0;
+    let context = '';
     let previousOutput: unknown = null;
 
     try {
+      if (roles.some((role) => role === 'healer' || role === 'triager')) {
+        if (healerIndex >= 0) {
+          this.reportMissionStage(run, progress, healerIndex, 'healer', 'inspect', 'running', 'Inspecting the latest batch and resolving grounded source evidence.');
+        }
+        healingEvidence = this.loadLatestHealingEvidence(projectId, root);
+        if (healerIndex >= 0) {
+          this.reportMissionStage(
+            run,
+            progress,
+            healerIndex,
+            'healer',
+            'inspect',
+            'completed',
+            `Inspected latest batch ${healingEvidence.batchMetadata?.id || '(none)'}: ${healingEvidence.failedTests.length} failed/timed-out test(s), ${healingEvidence.allowedSourceFiles.length} grounded source file(s).`
+          );
+        }
+      }
+      context = this.projectContext(projectId, root, name, input, targetPaths);
+      throwIfAborted(controller.signal);
+
       for (let i = 0; i < roles.length; i += 1) {
         const role = roles[i];
+        activeRole = role;
+        activeStepIndex = i;
         const meta = metaFor(role);
         const step = run.steps[i];
+        throwIfAborted(controller.signal);
         step.status = 'running';
         step.startedAt = new Date().toISOString();
         this.remember(run);
@@ -854,13 +1222,18 @@ export class AgentOrchestratorService {
           overrideBaseUrl: config.overriddenBaseUrl ?? null,
           overrideModel: config.overriddenModel ?? null,
         });
-        const configLabel =
-          config.inherited
-            ? `global ${target.provider}/${target.model}`
-            : `${target.provider}/${target.model} (override)`;
-
+        const configLabel = config.inherited
+          ? `global ${target.provider}/${target.model}`
+          : `${target.provider}/${target.model} (override)`;
         const latestBatchAgent = role === 'healer' || role === 'triager';
         const latestHasNoFailures = latestBatchAgent && (!healingEvidence || healingEvidence.failedTests.length === 0);
+        const hasHealerFailures = role === 'healer' && !latestHasNoFailures;
+
+        if (role === 'healer' && latestHasNoFailures) {
+          this.reportMissionStage(run, progress, i, role, 'diagnose', 'skipped', 'No failed or timed-out test exists in the latest batch; AI diagnosis was not needed.');
+        } else if (role === 'healer') {
+          this.reportMissionStage(run, progress, i, role, 'diagnose', 'running', 'AI is diagnosing the latest-batch evidence and synthesizing a grounded patch decision.');
+        }
 
         if (latestHasNoFailures) {
           provider = 'heuristic_offline';
@@ -870,6 +1243,8 @@ export class AgentOrchestratorService {
           progress(i, role, 'response', String(output.summary));
         } else if (target.available) {
           progress(i, role, 'response', `Calling ${configLabel}…`);
+          const llmStartedAt = Date.now();
+          let streamedText = '';
           const call = await this.llm.callConfiguredLlm({
             systemPrompt: this.systemPrompt(meta, contract),
             userPrompt: prompt,
@@ -878,7 +1253,25 @@ export class AgentOrchestratorService {
             overrideModel: config.overriddenModel ?? null,
             json: true,
             temperature: 0.1,
-            signal: AbortSignal.timeout(120_000),
+            signal: controller.signal,
+            onTokenChunk: (chunk, metaForChunk) => {
+              streamedText += chunk;
+              const tokenCount = Math.max(1, Math.ceil(streamedText.length / 4));
+              emit('agent:stream-event', {
+                runId: run.runId,
+                projectId: run.projectId,
+                stepIndex: i,
+                role,
+                chunk,
+                tokenCount,
+                elapsedMs: Date.now() - llmStartedAt,
+                provider: target.provider,
+                model: target.model,
+                attempt: metaForChunk.attempt,
+                timestamp: new Date().toISOString(),
+              });
+            },
+            onRetry: (retry) => progress(i, role, 'response', `Retrying ${configLabel} once after ${retry.timeout ? 'a request timeout' : `HTTP ${retry.status}`}.`, { retryAttempt: retry.attempt }),
           });
           provider = call.provider as AgentProvider;
           usedModel = call.resolvedModel || call.model;
@@ -911,11 +1304,26 @@ export class AgentOrchestratorService {
         }
 
         if (role === 'healer') {
-          output = await this.applyHealerCases(output as AgentHealingOutput, healingEvidence!, root, (message) =>
-            progress(i, role, 'response', message)
-          );
+          if (hasHealerFailures) {
+            this.reportMissionStage(run, progress, i, role, 'diagnose', 'completed', 'Forensic classification and patch synthesis are complete; application defects remain report-only.');
+            step.output = output;
+            this.remember(run);
+            this.reportMissionStage(run, progress, i, role, 'patch', 'running', 'Creating a fresh backup before each uniquely grounded patch; assertions and POM boundaries remain guarded.');
+            output = await this.applyHealerCases(
+              output as AgentHealingOutput,
+              healingEvidence!,
+              root,
+              (message, outputStream, stageId) => progress(i, role, 'response', message, { ...(outputStream ? { outputStream } : {}), ...(stageId ? { stageId } : {}) }),
+              (stageId, status, message) => this.reportMissionStage(run, progress, i, role, stageId, status, message),
+              controller.signal
+            );
+          } else {
+            this.reportMissionStage(run, progress, i, role, 'patch', 'skipped', 'No failing test requires a source patch.');
+            this.reportMissionStage(run, progress, i, role, 'validate', 'skipped', 'Targeted validation was not needed for a green latest batch.');
+          }
         }
 
+        throwIfAborted(controller.signal);
         if (branchesOn(role)) {
           // Cross-agent context for the next hop: the previous agent's structured output.
           previousOutput = output;
@@ -938,24 +1346,65 @@ export class AgentOrchestratorService {
         progress(i, role, 'step_done', step.summary);
       }
 
+      if (healerIndex >= 0) {
+        this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', 'running', 'Generating the forensic PDF and HTML/ZIP report bundle.');
+      }
       await this.generateHealingReport(run, healingEvidence);
-      run.status = run.steps.some((s) => (s.fileChanges?.length ?? 0) > 0) ? 'awaiting_approval' : 'completed';
+      if (healerIndex >= 0) {
+        const output = run.steps[healerIndex]?.output as AgentHealingOutput | undefined;
+        const reportStatus = output?.reportError ? 'failed' : output?.reportArtifacts ? 'completed' : 'skipped';
+        this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', reportStatus, output?.reportError ? `Report export failed: ${output.reportError}` : output?.reportArtifacts ? 'PDF and HTML/ZIP report artifacts are ready to download.' : 'No healer result was produced for report export.');
+      }
+      run.status = run.steps.some((step) => (step.fileChanges?.length ?? 0) > 0) ? 'awaiting_approval' : 'completed';
       run.finishedAt = new Date().toISOString();
       this.remember(run);
       progress(run.steps.length - 1, roles[roles.length - 1], 'done', `Run ${run.runId} ${run.status.replace('_', ' ')}.`);
       return run;
-    } catch (err: any) {
+    } catch (error: any) {
+      const cancelled = controller.signal.aborted || error?.name === 'AbortError';
+      if (healerIndex >= 0) {
+        const healerOutput = run.steps[healerIndex]?.output as AgentHealingOutput | undefined;
+        if (healerOutput && !healerOutput.reportArtifacts && !healerOutput.reportError) {
+          this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', 'running', 'Finishing the forensic report for the cancelled/failed run.');
+          await this.generateHealingReport(run, healingEvidence);
+          const completedOutput = run.steps[healerIndex]?.output as AgentHealingOutput | undefined;
+          this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', completedOutput?.reportError ? 'failed' : completedOutput?.reportArtifacts ? 'completed' : 'skipped', completedOutput?.reportError ? `Report export failed: ${completedOutput.reportError}` : 'Forensic report export finished.');
+        }
+        for (const snapshot of run.missionStages || []) {
+          if (snapshot.status === 'running') {
+            this.reportMissionStage(run, progress, healerIndex, 'healer', snapshot.id, cancelled ? 'cancelled' : 'failed', cancelled ? 'Stage cancelled by user.' : error?.message || String(error));
+          } else if (snapshot.status === 'pending') {
+            this.reportMissionStage(run, progress, healerIndex, 'healer', snapshot.id, cancelled ? 'cancelled' : 'skipped', cancelled ? 'Not started because the run was cancelled.' : 'Not reached because an earlier stage failed.');
+          }
+        }
+      }
+      if (cancelled) {
+        run.status = 'cancelled';
+        run.finishedAt = new Date().toISOString();
+        const failing = run.steps.find((step) => step.status === 'running');
+        if (failing) {
+          failing.status = 'cancelled';
+          failing.error = 'Cancelled by user.';
+          failing.finishedAt = run.finishedAt;
+        }
+        this.remember(run);
+        progress(activeStepIndex, activeRole, 'cancelled', `Run ${run.runId} was cancelled.`);
+        return run;
+      }
+
       await this.generateHealingReport(run, healingEvidence);
       run.status = 'failed';
       run.finishedAt = new Date().toISOString();
-      const failing = run.steps.find((s) => s.status === 'running');
+      const failing = run.steps.find((step) => step.status === 'running');
       if (failing) {
         failing.status = 'error';
-        failing.error = err?.message || String(err);
-        failing.finishedAt = new Date().toISOString();
+        failing.error = error?.message || String(error);
+        failing.finishedAt = run.finishedAt;
       }
       this.remember(run);
-      throw err;
+      throw error;
+    } finally {
+      this.activeRuns.delete(run.runId);
     }
   }
 
@@ -964,10 +1413,11 @@ export class AgentOrchestratorService {
       ? [
           'For healer runs, the canonical output schema below overrides any older schema in the project Markdown contract.',
           'Return exactly one raw JSON object with exactly these top-level keys: batchId, overallVerdict, summary, confidence, cases.',
-          'Each case must include exactly: testTitle, specFile, classification, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, explanation.',
+          'Each case must include exactly: testTitle, specFile, classification, issueType, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, explanation.',
           'Use the exact latest batchId from the grounded evidence, include one case for every failed/timedOut test, and use only evidence file paths.',
-          'An application_defect case must not propose a test-code change; set applicationDefectDetails to a concise, evidence-based explanation.',
-          'An automation_script_issue case must use a non-empty exact originalSnippet found once in targetFile and a non-empty replacementSnippet; never weaken/delete assertions.',
+          'An application_defect case must set issueType to null, must not propose a test-code change, and must provide concise evidence in applicationDefectDetails.',
+          'An automation_script_issue case must choose issueType from stale_locator, strict_mode_collision, timing_sync, navigation_state, or other; use a non-empty uniquely grounded originalSnippet and non-empty replacementSnippet.',
+          'Never weaken/delete assertions, add waitForTimeout, or use { force: true }. Keep Page Object changes free of expect/assert; assertions remain in test(...) specs.',
         ]
       : [];
     return [
@@ -996,8 +1446,11 @@ export class AgentOrchestratorService {
     const schema = meta.role === 'healer'
       ? JSON.stringify(HEALER_JSON_SCHEMA, null, 2)
       : (parseSections(contract)['Output JSON Schema'] || JSON.stringify(meta.schema, null, 2)).trim();
-    const latestBatchPayload = (meta.role === 'healer' || meta.role === 'triager') && healingEvidence
-      ? `## Grounded latest-batch failure evidence (JSON)\n${JSON.stringify(healingEvidence, null, 2)}\n`
+    const groundedEvidence = meta.role === 'healer' && healingEvidence
+      ? compactHealingEvidence(healingEvidence)
+      : healingEvidence;
+    const latestBatchPayload = (meta.role === 'healer' || meta.role === 'triager') && groundedEvidence
+      ? `## Grounded latest-batch failure evidence (JSON)\n${JSON.stringify(groundedEvidence, null, 2)}\n`
       : '';
     return [
       `## Task input`,
@@ -1214,6 +1667,7 @@ export class AgentOrchestratorService {
       'testTitle',
       'specFile',
       'classification',
+      'issueType',
       'rootCause',
       'applicationDefectDetails',
       'targetFile',
@@ -1234,10 +1688,19 @@ export class AgentOrchestratorService {
       if (candidate.applicationDefectDetails !== null && typeof candidate.applicationDefectDetails !== 'string') {
         throw new Error(`Healer case ${index + 1} applicationDefectDetails must be a string or null.`);
       }
+      if (candidate.classification === 'application_defect') {
+        if (candidate.issueType !== null) throw new Error(`Application-defect case ${index + 1} must set issueType to null.`);
+        if (candidate.targetFile.trim() || candidate.originalSnippet.trim() || candidate.replacementSnippet.trim()) {
+          throw new Error(`Application-defect case ${index + 1} must not propose a test-code change.`);
+        }
+      } else if (typeof candidate.issueType !== 'string' || !HEALER_ISSUE_TYPES.has(candidate.issueType)) {
+        throw new Error(`Automation case ${index + 1} issueType is invalid.`);
+      }
       return {
         testTitle: candidate.testTitle,
         specFile: candidate.specFile,
         classification: candidate.classification,
+        issueType: candidate.issueType,
         rootCause: candidate.rootCause,
         applicationDefectDetails: candidate.applicationDefectDetails,
         targetFile: candidate.targetFile,
@@ -1298,7 +1761,9 @@ export class AgentOrchestratorService {
     output: AgentHealingOutput,
     evidence: HealingEvidencePayload,
     root: string,
-    onProgress: (message: string) => void
+    onProgress: (message: string, outputStream?: 'stdout' | 'stderr', stageId?: AgentMissionStageId) => void,
+    onStage: (stageId: 'patch' | 'validate', status: AgentMissionStageStatus, message: string) => void,
+    signal: AbortSignal
   ): Promise<AgentHealingOutput> {
     const allowlist = new Set(evidence.allowedSourceFiles);
     const specAllowlist = new Set(evidence.specFileContents.map((source) => source.specFilePath));
@@ -1329,53 +1794,71 @@ export class AgentOrchestratorService {
       }
     }
 
+    let validatedGroups = 0;
+    let appliedCandidates = 0;
     for (const [specFile, groupedCases] of groups) {
+      throwIfAborted(signal);
       const patchedCases: Array<{ entry: AgentHealingCase; targetPath: string }> = [];
       const originalBackups = new Map<string, string>();
       const applyErrors: string[] = [];
+      onStage('patch', 'running', `Backing up and applying grounded patch candidates for ${specFile}.`);
 
       for (const entry of groupedCases) {
+        throwIfAborted(signal);
         try {
           if (!entry.originalSnippet.trim()) throw new Error('originalSnippet must not be empty.');
           if (!entry.replacementSnippet.trim()) throw new Error('replacementSnippet must not be empty.');
+          if (/\bwaitForTimeout\s*\(/i.test(entry.replacementSnippet)) {
+            throw new Error('Patch refused: waitForTimeout is forbidden; use observable Playwright synchronization.');
+          }
+          if (/\bforce\s*:\s*true\b/i.test(entry.replacementSnippet)) {
+            throw new Error('Patch refused: { force: true } is forbidden.');
+          }
           const target = this.resolveHealerPath(root, entry.targetFile, allowlist);
           const current = fs.readFileSync(target.absolutePath, 'utf8');
-          const occurrences = current.split(entry.originalSnippet).length - 1;
-          if (occurrences !== 1) {
-            throw new Error(occurrences === 0
-              ? `originalSnippet was not found in ${target.relativePath}.`
-              : `originalSnippet matched ${occurrences} times in ${target.relativePath}; refusing an ambiguous patch.`);
+          const snippetMatch = locateUniqueSnippet(current, entry.originalSnippet);
+          if (snippetMatch.count !== 1) {
+            throw new Error(snippetMatch.count === 0
+              ? `originalSnippet was not found in ${target.relativePath} (including whitespace-normalized matching).`
+              : `originalSnippet matched ${snippetMatch.count} times in ${target.relativePath}; refusing an ambiguous patch.`);
           }
+          const actualOriginal = current.slice(snippetMatch.start, snippetMatch.end);
           const assertionCount = (text: string) => (text.match(/\b(?:expect|assert)\s*\(/g) || []).length;
-          if (assertionCount(entry.replacementSnippet) < assertionCount(entry.originalSnippet)) {
+          if (assertionCount(entry.replacementSnippet) < assertionCount(actualOriginal)) {
             throw new Error('Patch refused because it removes an existing test assertion.');
           }
-          // Keep the standing POM invariant: Page Object modules never own test assertions.
+          // Keep the standing Page Object invariant: assertions live in specs only.
           const pageObjectDirectories = new Set(['page', 'pages', 'pageobject', 'pageobjects', 'page-object', 'page-objects', 'page_object', 'page_objects', 'pom', 'poms']);
-          const isPageObject = target.relativePath.split('/').slice(0, -1).some((segment) => pageObjectDirectories.has(segment.toLowerCase()));
-          const updated = current.replace(entry.originalSnippet, entry.replacementSnippet);
-          if (isPageObject && /\bexpect\s*\(/.test(updated)) {
-            throw new Error('POM guardrail: expect() assertions must remain inside test(...) specs, not Page Objects.');
+          const isPageObject = target.relativePath.split('/').slice(0, -1).some((segment) => pageObjectDirectories.has(segment.toLowerCase())) ||
+            /(?:page|pageobject)s?\.(?:tsx?|jsx?)$/i.test(target.relativePath) ||
+            /\bclass\s+[A-Za-z_$][\w$]*(?:Page|PageObject)\b/.test(current);
+          const updated = `${current.slice(0, snippetMatch.start)}${entry.replacementSnippet}${current.slice(snippetMatch.end)}`;
+          if (isPageObject && /\b(?:expect|assert)\s*\(/.test(updated)) {
+            throw new Error('POM guardrail: expect()/assert() assertions must remain inside test(...) specs, not Page Objects.');
           }
-          // Every write receives a fresh .bak; the first backup is also the rollback point for this spec.
+          // Every write receives a fresh .bak; the first backup is the rollback point for this spec.
           const backupPath = this.createHealerBackup(root, target.absolutePath);
           if (!originalBackups.has(target.absolutePath)) originalBackups.set(target.absolutePath, backupPath);
           entry.backupFilePath = backupPath;
           fs.writeFileSync(assertPathWithinRoot(root, target.absolutePath), updated, 'utf8');
           entry.targetFile = target.relativePath;
           patchedCases.push({ entry, targetPath: target.absolutePath });
-          onProgress(`Applied backed-up candidate patch to ${target.relativePath}; validating ${specFile} next.`);
+          appliedCandidates += 1;
+          onProgress(`Created backup and applied ${snippetMatch.mode === 'exact' ? 'exact' : 'whitespace-normalized'} grounded patch to ${target.relativePath}.`);
         } catch (error: any) {
           entry.validationStatus = 'NOT_APPLIED';
           entry.codeUpdatedInProject = false;
           entry.validationLog = error?.message || String(error);
           applyErrors.push(`${entry.targetFile}: ${entry.validationLog}`);
+          onProgress(`Patch candidate refused for ${entry.targetFile}: ${entry.validationLog}`, 'stderr');
         }
       }
 
       if (!patchedCases.length) continue;
-      onProgress(`Running targeted Playwright validation: npx playwright test ${specFile}`);
-      const validation = await this.runTargetedPlaywright(root, specFile, onProgress);
+      onStage('patch', 'completed', `Backup and patch complete for ${specFile}; ${patchedCases.length} candidate edit(s) are ready for isolated validation.`);
+      onStage('validate', 'running', `Running isolated Playwright validation: npx playwright test ${specFile}`);
+      onProgress(`Running targeted Playwright validation: npx playwright test ${specFile}`, undefined, 'validate');
+      const validation = await this.runTargetedPlaywright(root, specFile, (message, outputStream) => onProgress(message, outputStream, 'validate'), signal);
       let rollbackError = '';
       if (!validation.passed) {
         for (const [targetPath, backupPath] of originalBackups) {
@@ -1392,18 +1875,34 @@ export class AgentOrchestratorService {
         entry.validationStatus = validation.passed && !rollbackError ? 'PASSED' : 'FAILED_ROLLED_BACK';
         entry.validationDurationMs = validation.durationMs;
         entry.validationLog = [
-          `Exit code: ${validation.exitCode ?? 'unavailable'} | Timed out: ${validation.timedOut} | Duration: ${(validation.durationMs / 1000).toFixed(2)}s`,
+          `Exit code: ${validation.exitCode ?? 'unavailable'} | Timed out: ${validation.timedOut} | Cancelled: ${Boolean(validation.aborted)} | Duration: ${(validation.durationMs / 1000).toFixed(2)}s`,
           validation.log,
           applyErrors.length ? `Other patch cases not applied:\n${applyErrors.join('\n')}` : '',
           rollbackError,
+          validation.aborted ? 'Validation was cancelled; this spec patch was restored from its backup.' : '',
         ].filter(Boolean).join('\n').slice(-64 * 1024);
       }
+      validatedGroups += 1;
       onProgress(validation.passed && !rollbackError
         ? `Validation passed for ${specFile} in ${(validation.durationMs / 1000).toFixed(2)}s; project source kept.`
         : rollbackError
-        ? `Validation failed for ${specFile}; rollback reported an error: ${rollbackError}`
-        : `Validation failed for ${specFile}; target file(s) restored from .pw-control-center-backups.`);
+          ? `Validation failed for ${specFile}; rollback reported an error: ${rollbackError}`
+          : validation.aborted
+            ? `Validation cancelled for ${specFile}; target file(s) restored from .pw-control-center-backups.`
+            : `Validation failed for ${specFile}; target file(s) restored from .pw-control-center-backups.`,
+        validation.passed ? 'stdout' : 'stderr',
+        'validate');
+      if (validation.aborted || signal.aborted) throw abortError();
     }
+
+    onStage('patch', 'completed', appliedCandidates
+      ? `Backup and patch stage finished: ${appliedCandidates} grounded candidate edit(s), with a backup created before each write.`
+      : 'No automation patch was applied; application defects and unsafe candidates remain report-only.');
+    onStage('validate', validatedGroups
+      ? 'completed'
+      : 'skipped', validatedGroups
+        ? `Isolated Playwright validation finished for ${validatedGroups} affected spec file(s); failed candidates were rolled back.`
+        : 'No safe automation patch required targeted Playwright validation.');
 
     const passed = cases.filter((entry) => entry.validationStatus === 'PASSED').length;
     const rolledBack = cases.filter((entry) => entry.validationStatus === 'FAILED_ROLLED_BACK').length;
@@ -1418,7 +1917,8 @@ export class AgentOrchestratorService {
   private runTargetedPlaywright(
     projectRoot: string,
     specFile: string,
-    onOutput: (message: string) => void
+    onOutput: (message: string, outputStream: 'stdout' | 'stderr') => void,
+    signal: AbortSignal
   ): Promise<PlaywrightValidationResult> {
     const startedAt = Date.now();
     const executable = process.platform === 'win32' ? 'npx.cmd' : 'npx';
@@ -1426,27 +1926,49 @@ export class AgentOrchestratorService {
     const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', npm_config_yes: 'true' };
     let log = '';
     let timedOut = false;
+    let aborted = signal.aborted;
     let spawnError = '';
     const cap = 64 * 1024;
 
     return new Promise((resolve) => {
       let settled = false;
       let timer: NodeJS.Timeout | null = null;
+      let child: ReturnType<typeof spawn> | null = null;
+      const terminateTree = () => {
+        if (!child) return;
+        try {
+          if (child.pid) treeKill(child.pid, 'SIGKILL', () => undefined);
+          else child.kill('SIGKILL');
+        } catch {
+          try { child.kill('SIGKILL'); } catch { /* already exited */ }
+        }
+      };
+      const onAbort = () => {
+        aborted = true;
+        terminateTree();
+      };
       const finish = (exitCode: number | null) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
         if (spawnError) log = `${log}${log ? '\n' : ''}[PACC] Could not launch npx: ${spawnError}`;
         if (timedOut) log = `${log}${log ? '\n' : ''}[PACC] Targeted Playwright validation timed out after 120 seconds.`;
+        if (aborted) log = `${log}${log ? '\n' : ''}[PACC] Targeted Playwright validation was cancelled.`;
         const durationMs = Date.now() - startedAt;
-        resolve({ passed: exitCode === 0 && !timedOut && !spawnError, durationMs, exitCode, timedOut, log: log.slice(-cap) });
+        resolve({ passed: exitCode === 0 && !timedOut && !spawnError && !aborted, durationMs, exitCode, timedOut, aborted, log: log.slice(-cap) });
       };
-      const append = (chunk: Buffer) => {
+      const append = (chunk: Buffer, outputStream: 'stdout' | 'stderr') => {
         const text = chunk.toString('utf8');
         if (log.length < cap) log += text.slice(0, cap - log.length);
-        for (const line of text.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) onOutput(line.slice(0, 400));
+        for (const line of text.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) {
+          try { onOutput(line.slice(0, 400), outputStream); } catch { /* UI/SSE telemetry cannot fail validation */ }
+        }
       };
-      let child;
+      if (aborted) {
+        finish(null);
+        return;
+      }
       try {
         child = spawn(executable, args, { cwd: projectRoot, env, shell: process.platform === 'win32' });
       } catch (error: any) {
@@ -1454,12 +1976,13 @@ export class AgentOrchestratorService {
         finish(null);
         return;
       }
+      signal.addEventListener('abort', onAbort, { once: true });
       timer = setTimeout(() => {
         timedOut = true;
-        try { child.kill('SIGKILL'); } catch { /* process already exited */ }
+        terminateTree();
       }, 120_000);
-      child.stdout?.on('data', append);
-      child.stderr?.on('data', append);
+      child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
+      child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
       child.on('error', (error) => {
         spawnError = error?.message || String(error);
       });

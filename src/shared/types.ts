@@ -321,6 +321,8 @@ export interface AppSettings {
   reportRetentionDays: number;
   flakyMinRuns: number;
   theme: 'dark' | 'light';
+  /** Per-attempt budget for configured LLM requests; retryable failures get one more attempt. */
+  aiTimeoutMs: number;
   ai: AIProviderSettings;
   /**
    * Mirror of `ai.baseUrl` kept at the top level for API compatibility.
@@ -798,6 +800,7 @@ export interface AgentConfigsPayload {
 
 export type HealerVerdict = 'automation_healed' | 'application_defect' | 'mixed';
 export type HealerClassification = 'automation_script_issue' | 'application_defect';
+export type HealerIssueType = 'stale_locator' | 'strict_mode_collision' | 'timing_sync' | 'navigation_state' | 'other' | null;
 export type HealingValidationStatus = 'PASSED' | 'FAILED_ROLLED_BACK' | 'NOT_APPLIED' | 'NOT_RUN';
 
 /** One strict healer analysis case, enriched with PACC's validation/apply result. */
@@ -805,6 +808,8 @@ export interface AgentHealingCase {
   testTitle: string;
   specFile: string;
   classification: HealerClassification;
+  /** For automation_script_issue, classify the failure using the forensic decision matrix. */
+  issueType: HealerIssueType;
   rootCause: string;
   applicationDefectDetails: string | null;
   targetFile: string;
@@ -856,7 +861,7 @@ export interface AgentContract {
   config: AgentRoleConfig;
 }
 
-export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error';
+export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error' | 'cancelled';
 
 export interface AgentRunStep {
   index: number;
@@ -875,7 +880,19 @@ export interface AgentRunStep {
   error?: string;
 }
 
-export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'awaiting_approval' | 'applied' | 'rejected';
+export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval' | 'applied' | 'rejected';
+
+export type AgentMissionStageId = 'inspect' | 'diagnose' | 'patch' | 'validate' | 'report';
+export type AgentMissionStageStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
+
+export interface AgentMissionStageSnapshot {
+  id: AgentMissionStageId;
+  status: AgentMissionStageStatus;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  message?: string;
+}
 
 export interface AgentRunResult {
   runId: string;
@@ -887,6 +904,8 @@ export interface AgentRunResult {
   startedAt: string;
   finishedAt?: string;
   input: string;
+  /** Five-stage healer mission timeline, persisted with the run for post-run review. */
+  missionStages?: AgentMissionStageSnapshot[];
   appliedFiles?: string[];
   backupDir?: string;
   feedback?: string;
@@ -928,10 +947,35 @@ export interface AgentProgressEvent {
   projectId: string;
   stepIndex: number;
   role: AgentRole;
-  phase: 'queued' | 'start' | 'response' | 'step_done' | 'step_error' | 'done' | 'apply';
+  phase: 'queued' | 'start' | 'response' | 'step_done' | 'step_error' | 'done' | 'apply' | 'cancelled';
   message: string;
   timestamp: string;
+  stageId?: AgentMissionStageId;
+  stageStatus?: AgentMissionStageStatus;
+  stageStartedAt?: string;
+  stageFinishedAt?: string;
+  stageDurationMs?: number;
+  /** Validation streams preserve the originating child-process pipe. */
+  outputStream?: 'stdout' | 'stderr';
+  retryAttempt?: number;
 }
+
+/** A provider text delta, emitted as it arrives over the shared event pathways. */
+export interface AgentStreamEvent {
+  runId: string;
+  projectId: string;
+  stepIndex: number;
+  role: AgentRole;
+  chunk: string;
+  tokenCount: number;
+  elapsedMs: number;
+  provider: string;
+  model: string;
+  attempt: number;
+  timestamp: string;
+}
+
+export type AgentEvent = AgentProgressEvent | AgentStreamEvent;
 
 export interface AgentHubState {
   projectId: string;

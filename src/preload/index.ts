@@ -33,6 +33,7 @@ import {
   AgentDecisionResult,
   AgentHubState,
   AgentProgressEvent,
+  AgentStreamEvent,
   AgentRole,
   AgentRoleConfig,
   AgentModelOverride,
@@ -147,6 +148,8 @@ const controlCenterAPI = {
   getAgentHub: (projectId: string): Promise<AgentHubState> => ipcRenderer.invoke(IPC.AGENT_HUB, projectId),
   saveAgentContract: (projectId: string, role: AgentRole, markdown: string): Promise<AgentContract> =>
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
+  resetAgentContract: (projectId: string, role: AgentRole): Promise<AgentContract> =>
+    ipcRenderer.invoke(IPC.AGENT_RESET_CONTRACT, projectId, role),
   saveAgentConfig: (config: AgentRoleConfig): Promise<Record<string, AgentRoleConfig>> =>
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONFIG, config),
   /** Global engine + per-role resolved configs (inheritance applied). */
@@ -157,6 +160,8 @@ const controlCenterAPI = {
   runAgent: (request: AgentTaskRequest): Promise<AgentRunResult> => ipcRenderer.invoke(IPC.AGENT_RUN, request),
   runAgentWorkflow: (request: AgentWorkflowRequest): Promise<AgentRunResult> =>
     ipcRenderer.invoke(IPC.AGENT_RUN_WORKFLOW, request),
+  abortAgentRun: (projectId: string, runId: string): Promise<{ ok: boolean; message: string }> =>
+    ipcRenderer.invoke(IPC.AGENT_ABORT, projectId, runId),
   approveAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
     ipcRenderer.invoke(IPC.AGENT_APPROVE, request),
   rejectAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
@@ -171,6 +176,13 @@ const controlCenterAPI = {
     ipcRenderer.on(IPC.AGENT_PROGRESS_EVENT, listener);
     return () => {
       ipcRenderer.removeListener(IPC.AGENT_PROGRESS_EVENT, listener);
+    };
+  },
+  onAgentStream: (cb: (event: AgentStreamEvent) => void) => {
+    const listener = (_: unknown, payload: AgentStreamEvent) => cb(payload);
+    ipcRenderer.on(IPC.AGENT_STREAM_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC.AGENT_STREAM_EVENT, listener);
     };
   },
 
