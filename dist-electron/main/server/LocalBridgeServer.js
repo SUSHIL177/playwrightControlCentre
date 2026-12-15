@@ -153,6 +153,31 @@ class LocalBridgeServer {
         res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Control Center UI has not been built yet — run "npm run build" (or "npm start") and reload.');
     }
+    /** Download one generated healer artifact without exposing arbitrary filesystem paths. */
+    serveHealingReport(res, pathname) {
+        const match = pathname.match(/^\/api\/healing-reports\/([A-Za-z0-9_-]{1,100})\/(pdf|bundle\.zip)$/);
+        if (!match) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Healing report not found.');
+            return;
+        }
+        const [, agentRunId, type] = match;
+        try {
+            const kind = type === 'pdf' ? 'pdf' : 'bundle';
+            const target = this.agentOrchestrator.getHealingReportArtifactPath(agentRunId, kind);
+            const fileName = path_1.default.basename(target);
+            res.writeHead(200, {
+                'Content-Type': type === 'pdf' ? 'application/pdf' : 'application/zip',
+                'Content-Length': String(fs_1.default.statSync(target).size),
+                'Content-Disposition': `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+                'Cache-Control': 'private, no-store',
+                'X-Content-Type-Options': 'nosniff',
+            });
+            fs_1.default.createReadStream(target).pipe(res);
+        }
+        catch (error) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error?.message || 'Healing report not found.');
+        }
+    }
     /** /reports/<executionId>/* → <userData>/executions/<executionId>/html-report/* */
     serveReport(req, res, pathname) {
         const rest = pathname.slice('/reports/'.length);
@@ -226,6 +251,10 @@ class LocalBridgeServer {
                     clearInterval(heartbeat);
                     this.sseClients.delete(res);
                 });
+                return;
+            }
+            if (pathname.startsWith('/api/healing-reports/') && req.method === 'GET') {
+                this.serveHealingReport(res, pathname);
                 return;
             }
             if (pathname === '/api/rpc' && req.method === 'POST') {

@@ -268,6 +268,22 @@ if (!window.pwControlCenter) {
     runAgentWorkflow: (req: any) => rpc('runAgentWorkflow', req),
     approveAgentRun: (req: any) => rpc('approveAgentRun', req),
     rejectAgentRun: (req: any) => rpc('rejectAgentRun', req),
+    downloadHealingReport: async (agentRunId: string, kind: 'pdf' | 'bundle') => {
+      const artifact = kind === 'pdf' ? 'pdf' : 'bundle.zip';
+      const anchor = document.createElement('a');
+      anchor.href = `${BRIDGE_URL}/api/healing-reports/${encodeURIComponent(agentRunId)}/${artifact}`;
+      anchor.rel = 'noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return { ok: true, message: 'Healing report download started.' };
+    },
+    openHealingHtmlReport: async (batchId: string) => {
+      const opened = window.open(`${BRIDGE_URL}/reports/${encodeURIComponent(batchId)}/index.html`, '_blank');
+      if (!opened) throw new Error('The browser blocked the report tab — allow pop-ups for this site and try again.');
+      try { opened.opener = null; } catch { /* the report is already open */ }
+      return true;
+    },
     onAgentProgress: (cb: any) => subscribe('agent:progress-event', cb),
     getCrossBrowserMatrix: (id: string) => rpc('getCrossBrowserMatrix', id),
     getTestSteps: (id: string, testId: string) => rpc('getTestSteps', id, testId),

@@ -796,6 +796,53 @@ export interface AgentConfigsPayload {
   configs: Record<string, AgentResolvedConfig>;
 }
 
+export type HealerVerdict = 'automation_healed' | 'application_defect' | 'mixed';
+export type HealerClassification = 'automation_script_issue' | 'application_defect';
+export type HealingValidationStatus = 'PASSED' | 'FAILED_ROLLED_BACK' | 'NOT_APPLIED' | 'NOT_RUN';
+
+/** One strict healer analysis case, enriched with PACC's validation/apply result. */
+export interface AgentHealingCase {
+  testTitle: string;
+  specFile: string;
+  classification: HealerClassification;
+  rootCause: string;
+  applicationDefectDetails: string | null;
+  targetFile: string;
+  originalSnippet: string;
+  replacementSnippet: string;
+  explanation: string;
+  codeUpdatedInProject?: boolean;
+  validationStatus?: HealingValidationStatus;
+  validationDurationMs?: number;
+  validationLog?: string;
+  backupFilePath?: string;
+}
+
+/** Strict LLM response plus deterministic validation and report metadata. */
+export interface AgentHealingOutput {
+  batchId: string;
+  overallVerdict: HealerVerdict;
+  summary: string;
+  confidence: number;
+  cases: AgentHealingCase[];
+  /** Grounded latest-execution evidence included in the healer prompt/report. */
+  batchMetadata?: Record<string, unknown> | null;
+  failedTests?: Array<Record<string, unknown>>;
+  reportArtifacts?: HealingReportArtifactSummary;
+  reportError?: string;
+}
+
+export interface HealingReportArtifactSummary {
+  agentRunId: string;
+  batchId: string;
+  pdfFileName: string;
+  bundleFileName: string;
+  htmlReportAvailable: boolean;
+  generatedAt: string;
+}
+
+export type HealingReportKind = 'pdf' | 'bundle';
+
 export interface AgentContract {
   role: AgentRole;
   title: string;

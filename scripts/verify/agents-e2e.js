@@ -1,8 +1,9 @@
 /**
- * Brief #4 verification — deterministic, no browser and no AI provider needed.
+ * Agent pipeline verification — deterministic mocks, no browser or third-party provider required.
  *
- *   PART 1  Failure Intelligence is bound to the NEWEST execution batch only.
- *   PART 3  PACC multi-agent orchestrator: contracts, offline honesty, chain, memory.
+ *   Failure Intelligence remains scoped to the NEWEST execution batch.
+ *   Agent Hub contracts, provider inheritance, grounded healer patches and report exports.
+ *   Patch backup/validation/rollback, application-defect handling, and local download routes.
  *
  * Run with `npm run verify:agents` (builds first).
  */
@@ -10,6 +11,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'pacc-agents-'));
 process.env.PACC_DATA_DIR = path.join(WORK, 'data');
@@ -18,6 +20,31 @@ const root = path.join(__dirname, '..', '..', 'dist-electron');
 const ok = [];
 const fail = [];
 const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${cond ? '✓' : '✗ FAIL'} ${name}`); };
+const listZipEntries = (filePath) => {
+  const archive = fs.readFileSync(filePath);
+  const names = [];
+  let offset = 0;
+  while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+    const flags = archive.readUInt16LE(offset + 6);
+    const method = archive.readUInt16LE(offset + 8);
+    const compressedSize = archive.readUInt32LE(offset + 18);
+    const uncompressedSize = archive.readUInt32LE(offset + 22);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLength + extraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (flags & 0x0008 || dataEnd > archive.length) throw new Error('Malformed healer ZIP local-file entry.');
+    const name = archive.subarray(nameStart, nameStart + nameLength).toString('utf8');
+    const compressed = archive.subarray(dataStart, dataEnd);
+    const contents = method === 8 ? zlib.inflateRawSync(compressed) : compressed;
+    if (![0, 8].includes(method) || contents.length !== uncompressedSize) throw new Error(`Invalid healer ZIP entry: ${name}`);
+    names.push(name);
+    offset = dataEnd;
+  }
+  if (!names.length) throw new Error('Healing report bundle is not a readable ZIP archive.');
+  return names;
+};
 
 (async () => {
   const { initDb, getDb } = require(`${root}/main/database/db.js`);
@@ -29,7 +56,10 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
   const proj = path.join(WORK, 'proj');
     fs.mkdirSync(`${proj}/tests`, { recursive: true });
   fs.mkdirSync(`${proj}/pages`, { recursive: true });
-  fs.writeFileSync(`${proj}/pages/CartPage.ts`, `import { Locator, Page } from '@playwright/test';\n\nexport class CartPage {\n  readonly page: Page;\n  readonly checkoutButton: Locator;\n\n  constructor(page: Page) {\n    this.page = page;\n    this.checkoutButton = page.getByRole('button', { name: 'Checkout' });\n  }\n\n  async open() {\n    await this.page.goto('/cart');\n  }\n\n  async goToCheckout() {\n    await this.checkoutButton.click();\n  }\n}\n`);
+  fs.mkdirSync(`${proj}/helpers`, { recursive: true });
+  fs.writeFileSync(`${proj}/helpers/cartActions.ts`, `import { CHECKOUT_LABEL } from './labels';\nexport const CART_CHECKOUT_LABEL = CHECKOUT_LABEL;\n`);
+  fs.writeFileSync(`${proj}/helpers/labels.ts`, `export const CHECKOUT_LABEL = 'Checkout';\nexport const TRANSITIVE_HELPER_EVIDENCE = 'transitive helper source was loaded';\n`);
+  fs.writeFileSync(`${proj}/pages/CartPage.ts`, `import { Locator, Page } from '@playwright/test';\nimport { CART_CHECKOUT_LABEL } from '../helpers/cartActions';\n\nexport class CartPage {\n  readonly page: Page;\n  readonly checkoutButton: Locator;\n\n  constructor(page: Page) {\n    this.page = page;\n    this.checkoutButton = page.getByRole('button', { name: CART_CHECKOUT_LABEL });\n  }\n\n  async open() {\n    await this.page.goto('/cart');\n  }\n\n  async goToCheckout() {\n    await this.checkoutButton.click();\n  }\n}\n`);
   fs.writeFileSync(`${proj}/tests/cart.spec.ts`, `import { test, expect } from '@playwright/test';\nimport { CartPage } from '../pages/CartPage';\n\ntest('user can reach checkout', { tag: ['@smoke', '@regression'] }, async ({ page }) => {\n  const cart = new CartPage(page);\n  await cart.open();\n  await cart.goToCheckout();\n  await expect(page).toHaveURL(/checkout/);\n});\n`);
   fs.writeFileSync(`${proj}/playwright.config.ts`, `export default { testDir: 'tests' };\n`);
 
@@ -56,12 +86,6 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
   check('green batch returns zero failures (no stale triage)', Array.isArray(green.failures) && green.failures.length === 0);
   check('scope exposes total/passed/failed/timestamp for the badge', green.latestBatch.totalTests === 4 && green.latestBatch.passed === 4 && green.latestBatch.failed === 0 && !!green.latestBatch.startTime);
 
-  // newest batch fails once
-  insBatch.run('RUN-NEW2', 'p1', 'latest suite rerun', 'full', 'staging', '["chromium"]', null, 'completed', 4, 3, 1, 0, 0, 0, '2026-11-21T10:00:00.000Z', '2026-11-21T10:02:00.000Z', 120000, '', '');
-  insFail.run('f-new', 'r-new', 'RUN-NEW2', 'p1', 'current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'staging', 'strict mode', '', 'Locator Issue', 'Automation defect', 'ambiguous locator', 0.9, '[]', 'heal', 1, 0, '2026-11-21T10:01:00.000Z');
-  const red = fi.getFailureScope('p1');
-  check('red scope returns only the newest batch failure', red.failures.length === 1 && red.failures[0].id === 'f-new');
-  check('older-batch failure never leaks into the latest scope', !red.failures.some((f) => f.id === 'f-old'));
 
   const { AgentOrchestratorService } = require(`${root}/main/services/AgentOrchestratorService.js`);
   const agents = new AgentOrchestratorService(settings);
@@ -80,6 +104,26 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
       /pro/.test(tierConfigs.generator.suggestedModel)
   );
 
+  const noFailureHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest batch' }, () => {});
+  const noFailureOutput = noFailureHeal.steps[0].output || {};
+  check('healer short-circuits on the latest passed batch with the required summary', noFailureHeal.status === 'completed' && noFailureOutput.summary === 'Latest execution passed (0 failures to heal)' && (noFailureOutput.cases || []).length === 0);
+  check('no-failure healer run still writes its audit PDF and report bundle', !!noFailureOutput.reportArtifacts && fs.existsSync(path.join(process.env.PACC_DATA_DIR, 'healing-reports', noFailureHeal.runId, noFailureOutput.reportArtifacts.pdfFileName)) && fs.existsSync(path.join(process.env.PACC_DATA_DIR, 'healing-reports', noFailureHeal.runId, noFailureOutput.reportArtifacts.bundleFileName)));
+
+  // newest batch fails once
+  insBatch.run('RUN-NEW2', 'p1', 'latest suite rerun', 'full', 'staging', '["chromium"]', null, 'completed', 4, 3, 1, 0, 0, 0, '2026-11-21T10:00:00.000Z', '2026-11-21T10:02:00.000Z', 120000, '', '');
+  insFail.run('f-new', 'r-new', 'RUN-NEW2', 'p1', 'current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'staging', 'strict mode', '', 'Locator Issue', 'Automation defect', 'ambiguous locator', 0.9, '[]', 'heal', 1, 0, '2026-11-21T10:01:00.000Z');
+  const insTestResult = db.prepare(`INSERT OR REPLACE INTO test_results (
+    id,execution_id,project_id,test_id,test_title,full_title,file_path,folder_path,browser,status,duration_ms,retry,error_message,stack_trace,screenshot_path,video_path,trace_path,timestamp
+  ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  insTestResult.run('tr-new', 'RUN-NEW2', 'p1', 'cart-checkout', 'current checkout', 'Cart > current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 1620, 0, 'Timeout waiting for the Checkout button.', 'at CartPage.goToCheckout (pages/CartPage.ts:18:9)', null, null, null, '2026-11-21T10:01:00.000Z');
+  const htmlReportDir = path.join(process.env.PACC_DATA_DIR, 'executions', 'RUN-NEW2', 'html-report');
+  fs.mkdirSync(path.join(htmlReportDir, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(htmlReportDir, 'index.html'), '<!doctype html><title>Playwright report</title>');
+  fs.writeFileSync(path.join(htmlReportDir, 'data', 'report.js'), 'window.reportData = true;');
+  const red = fi.getFailureScope('p1');
+  check('red scope returns only the newest batch failure', red.failures.length === 1 && red.failures[0].id === 'f-new');
+  check('older-batch failure never leaks into the latest scope', !red.failures.some((f) => f.id === 'f-old'));
+
   const single = await agents.runSingle({ projectId: 'p1', role: 'explorer', input: 'map the cart flow' }, () => {});
   check('offline single-agent run completes honestly', single.status === 'completed' && single.steps[0].provider === 'heuristic_offline' && single.steps[0].model === 'deterministic-project-analysis');
   check('explorer output names real project files', JSON.stringify(single.steps[0].output || {}).includes('tests/cart.spec.ts'));
@@ -88,6 +132,8 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
   const chain = await agents.runWorkflow({ projectId: 'p1', roles: ['triager','healer','reviewer'], input: 'recover the latest failing batch' }, () => {});
   check('chained workflow runs all three roles in order', chain.steps.length === 3 && chain.roles.join(',') === 'triager,healer,reviewer');
   check('handoff context reaches downstream agents', chain.steps.every((s) => s.status === 'done'));
+  const triagedTitles = (chain.steps[0].output?.groups || []).flatMap((group) => group.testTitles || []);
+  check('triager uses latest-batch test_results rather than stale failure-analysis rows', String(chain.steps[0].output?.summary || '').includes('RUN-NEW2') && triagedTitles.includes('current checkout') && !triagedTitles.includes('stale checkout'));
 
   const gen = await agents.runSingle({ projectId: 'p1', role: 'generator', input: 'add a coupon spec' }, () => {});
   check('code agent without a provider fabricates nothing', (gen.steps[0].fileChanges || []).length === 0 && /provider|model|offline/i.test(gen.steps[0].summary || ''));
@@ -142,6 +188,37 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
                 finish_reason: 'stop',
               },
             ],
+          });
+        }
+        const allMessages = (payload.messages || []).map((message) => String(message.content || '')).join('\n');
+        if (allMessages.includes('Post-Run Self-Healing Patch Architect')) {
+          const userMessage = (payload.messages || []).find((message) => message.role === 'user')?.content || '';
+          const marker = '## Grounded latest-batch failure evidence (JSON)\n';
+          const begin = userMessage.indexOf(marker);
+          const end = userMessage.indexOf('\n## Project context', begin + marker.length);
+          const evidence = JSON.parse(userMessage.slice(begin + marker.length, end));
+          const failed = evidence.failedTests[0];
+          const source = evidence.specFileContents.find((file) => file.specFilePath === failed.specFilePath);
+          const isApplicationDefect = /application defect/i.test(failed.title);
+          const originalSnippet = source.contents.includes('await cart.goToCheckout();')
+            ? 'await cart.goToCheckout();'
+            : source.contents.split('\n').find((line) => line.includes('goToCheckout'))?.trim() || '';
+          return jsonReply({
+            batchId: evidence.batchMetadata.id,
+            overallVerdict: isApplicationDefect ? 'application_defect' : 'automation_healed',
+            summary: isApplicationDefect ? 'The latest failure is a product defect, not an automation issue.' : 'Replaced the grounded checkout action and validated the affected spec.',
+            confidence: 0.95,
+            cases: [{
+              testTitle: failed.title,
+              specFile: failed.specFilePath,
+              classification: isApplicationDefect ? 'application_defect' : 'automation_script_issue',
+              rootCause: isApplicationDefect ? 'The payment service returned a product-side 503.' : 'The checkout action uses a stale automation step.',
+              applicationDefectDetails: isApplicationDefect ? 'The application returned HTTP 503 for checkout.' : null,
+              targetFile: isApplicationDefect ? '' : failed.specFilePath,
+              originalSnippet: isApplicationDefect ? '' : originalSnippet,
+              replacementSnippet: isApplicationDefect ? '' : `${originalSnippet} // healer-validated`,
+              explanation: isApplicationDefect ? 'Escalate the application failure; test code remains unchanged.' : 'Updated the failing automation action without removing assertions.',
+            }],
           });
         }
         if (req.url.startsWith('/reviewer')) {
@@ -200,6 +277,69 @@ const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${co
   check('a chain mixes overridden and inherited models per role', models[0] === 'openrouter/free' && models[1] === 'global-model-x');
   check('the chain completes with both agents', chainRun.steps.length === 2 && chainRun.steps.every((s) => s.status === 'done'));
   agents.saveAgentOverride('triager', { provider: 'inherit', model: 'inherit' });
+
+  // Targeted validation is isolated behind a deterministic npx shim; the LLM is a local mock gateway.
+  const fakeBin = path.join(WORK, 'fake-bin');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  const fakeNpx = path.join(fakeBin, process.platform === 'win32' ? 'npx.cmd' : 'npx');
+  fs.writeFileSync(fakeNpx, process.platform === 'win32'
+    ? '@echo off\r\necho Synthetic Playwright validation output\r\necho %*>>%PACC_NPX_ARGS_FILE%\r\nexit /b %PACC_FAKE_NPX_EXIT_CODE%\r\n'
+    : '#!/usr/bin/env node\nconst fs = require("fs");\nfs.appendFileSync(process.env.PACC_NPX_ARGS_FILE, process.argv.slice(2).join(" ") + "\\n");\nconsole.log("Synthetic Playwright validation output");\nif (process.env.PACC_FAKE_NPX_EXIT_CODE === "1") console.error("Synthetic Playwright failure log");\nprocess.exit(Number(process.env.PACC_FAKE_NPX_EXIT_CODE || 0));\n');
+  fs.chmodSync(fakeNpx, 0o755);
+  process.env.PATH = `${fakeBin}${path.delimiter}${process.env.PATH || ''}`;
+  process.env.PACC_NPX_ARGS_FILE = path.join(WORK, 'npx-args.log');
+  process.env.PACC_FAKE_NPX_EXIT_CODE = '0';
+
+  llmRequests.length = 0;
+  const successfulHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout failure' }, () => {});
+  const successfulHealingOutput = successfulHeal.steps[0].output || {};
+  const successfulCase = successfulHealingOutput.cases?.[0] || {};
+  const successfulHealerRequest = llmRequests.find((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('Grounded latest-batch failure evidence')));
+  const healerPrompt = successfulHealerRequest?.body?.messages?.find((message) => message.role === 'user')?.content || '';
+  check('healer LLM prompt includes structured latest-batch error, stack and test metadata', /"batchMetadata"/.test(healerPrompt) && /"failedTests"/.test(healerPrompt) && /"error": "Timeout waiting for the Checkout button/.test(healerPrompt) && /"stack": "at CartPage\.goToCheckout/.test(healerPrompt) && /"duration": 1620/.test(healerPrompt));
+  check('healer LLM prompt contains the failing spec, Page Object and transitive helper sources', /"specFileContents"/.test(healerPrompt) && /"pageObjectContents"/.test(healerPrompt) && /export class CartPage/.test(healerPrompt) && /transitive helper source was loaded/.test(healerPrompt));
+  check('healer applies a grounded exact-snippet patch and targeted validation passes', successfulHeal.status === 'completed' && successfulCase.codeUpdatedInProject === true && successfulCase.validationStatus === 'PASSED' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8').includes('// healer-validated'));
+  check('healer creates a timestamped .bak before writing the project file', successfulCase.backupFilePath && successfulCase.backupFilePath.startsWith(path.join(proj, '.pw-control-center-backups')) && fs.existsSync(successfulCase.backupFilePath));
+  check('targeted validation invokes npx playwright test with the failing spec', /playwright test tests\/cart\.spec\.ts/.test(fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8')));
+  const pdfPath = path.join(process.env.PACC_DATA_DIR, 'healing-reports', successfulHeal.runId, successfulHealingOutput.reportArtifacts.pdfFileName);
+  const healingPdf = fs.readFileSync(pdfPath);
+  const healingPdfText = healingPdf.toString('latin1');
+  check('healer report PDF includes the failed-test evidence and interactive HTML report link', !!successfulHealingOutput.reportArtifacts?.htmlReportAvailable && healingPdf.subarray(0, 5).toString() === '%PDF-' && healingPdfText.includes('Timeout waiting for the Checkout button') && healingPdfText.includes('current checkout') && healingPdfText.includes('Interactive Playwright HTML report:'));
+  const bundlePath = path.join(process.env.PACC_DATA_DIR, 'healing-reports', successfulHeal.runId, successfulHealingOutput.reportArtifacts.bundleFileName);
+  const bundleEntries = listZipEntries(bundlePath);
+  check('healing ZIP contains a valid PDF, index.html, data directory and report assets', bundleEntries.includes('healing-analysis-RUN-NEW2.pdf') && bundleEntries.includes('html-report/index.html') && bundleEntries.includes('html-report/data/') && bundleEntries.includes('html-report/data/report.js'));
+
+  const { LocalBridgeServer } = require(`${root}/main/server/LocalBridgeServer.js`);
+  const bridge = new LocalBridgeServer(null, null, null, null, null, null, null, null, null, agents, () => null);
+  bridge.start(0);
+  await new Promise((resolve) => bridge.server.once('listening', resolve));
+  const bridgePort = bridge.server.address().port;
+  const pdfResponse = await fetch(`http://127.0.0.1:${bridgePort}/api/healing-reports/${successfulHeal.runId}/pdf`);
+  const zipResponse = await fetch(`http://127.0.0.1:${bridgePort}/api/healing-reports/${successfulHeal.runId}/bundle.zip`);
+  const htmlResponse = await fetch(`http://127.0.0.1:${bridgePort}/reports/RUN-NEW2/index.html`);
+  check('LocalBridgeServer serves the authenticated-run PDF/ZIP endpoints and archived HTML report', pdfResponse.status === 200 && pdfResponse.headers.get('content-type') === 'application/pdf' && zipResponse.status === 200 && zipResponse.headers.get('content-type') === 'application/zip' && htmlResponse.status === 200);
+  await new Promise((resolve) => bridge.server.close(resolve));
+
+  // A second newest batch makes validation fail; every applied source change must roll back.
+  insBatch.run('RUN-NEW3', 'p1', 'latest timeout suite', 'full', 'staging', '["chromium"]', null, 'failed', 1, 0, 0, 0, 1, 0, '2026-11-22T10:00:00.000Z', '2026-11-22T10:02:00.000Z', 120000, '', '');
+  insTestResult.run('tr-new3', 'RUN-NEW3', 'p1', 'cart-checkout-timeout', 'checkout timed out', 'Cart > checkout timed out', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'timedOut', 120000, 0, 'Test timed out after 120000ms.', 'at CartPage.goToCheckout (pages/CartPage.ts:18:9)', null, null, null, '2026-11-22T10:01:00.000Z');
+  const sourceBeforeRollback = fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8');
+  process.env.PACC_FAKE_NPX_EXIT_CODE = '1';
+  const rolledBackHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout timeout' }, () => {});
+  const rolledBackCase = rolledBackHeal.steps[0].output?.cases?.[0] || {};
+  check('timedOut rows are included in latest-batch healing', rolledBackHeal.steps[0].output?.failedTests?.some((test) => test.title === 'checkout timed out' && test.duration === 120000));
+  check('failed targeted validation restores the file and marks FAILED_ROLLED_BACK', rolledBackCase.codeUpdatedInProject === false && rolledBackCase.validationStatus === 'FAILED_ROLLED_BACK' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeRollback);
+  check('validation failure log is surfaced with the automatic rollback', /Synthetic Playwright failure log/.test(rolledBackCase.validationLog || '') && rolledBackCase.backupFilePath && fs.existsSync(rolledBackCase.backupFilePath));
+
+  // Product defects are highlighted as findings and must never trigger source writes or validation.
+  insBatch.run('RUN-NEW4', 'p1', 'latest application outage', 'full', 'staging', '["chromium"]', null, 'failed', 1, 0, 1, 0, 0, 0, '2026-11-23T10:00:00.000Z', '2026-11-23T10:02:00.000Z', 120000, '', '');
+  insTestResult.run('tr-new4', 'RUN-NEW4', 'p1', 'payment-api-down', 'application defect: checkout API outage', 'Cart > payment API outage', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, 'Checkout API returned 503.', 'at CartPage.open (pages/CartPage.ts:12:5)', null, null, null, '2026-11-23T10:01:00.000Z');
+  const sourceBeforeApplicationDefect = fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8');
+  const validationCountBeforeDefect = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
+  const applicationDefectHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest checkout outage' }, () => {});
+  const applicationDefectCase = applicationDefectHeal.steps[0].output?.cases?.[0] || {};
+  const validationCountAfterDefect = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
+  check('application defects remain prominent and never edit or validate test code', applicationDefectCase.classification === 'application_defect' && applicationDefectCase.validationStatus === 'NOT_RUN' && applicationDefectCase.codeUpdatedInProject === false && /HTTP 503/.test(applicationDefectCase.applicationDefectDetails || '') && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeApplicationDefect && validationCountAfterDefect === validationCountBeforeDefect);
 
   // Reasoning-only replies must survive the agent JSON parser.
   settingsService.saveSettings({ ...settingsService.getSettings(), ai: { ...settingsService.getSettings().ai, baseUrl: `${gwBase.replace(/\/v1$/, '')}/reasoning/v1` } });

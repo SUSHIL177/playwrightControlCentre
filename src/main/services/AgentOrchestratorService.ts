@@ -1,16 +1,23 @@
 import fs from 'fs';
 import path from 'path';
+import { spawn } from 'child_process';
 import { randomUUID as uuidv4 } from 'crypto';
 import { getDb, getLatestBatchRow, listFailureRowsForBatch } from '../database/db';
 import { SettingsService } from './SettingsService';
 import { applyPlannedWrites, unifiedDiff } from './changeApplier';
 import { LlmClientService } from './LlmClientService';
+import { HealingReportExportService } from './HealingReportExportService';
 import { canonicalAiProvider, isAiProviderConfigured, resolveAiEndpoint } from '../../shared/aiProviders';
 import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import {
   AgentConfigsPayload,
   AgentContract,
   AgentEngineSummary,
+  AgentHealingCase,
+  AgentHealingOutput,
+  HealingReportArtifactSummary,
+  HealingReportKind,
+  HealingValidationStatus,
   AgentModelOverride,
   AgentResolvedConfig,
   AgentDecisionRequest,
@@ -34,8 +41,9 @@ import {
  * Agents are declared as Markdown contracts inside `<projectRoot>/.pacc/agents/<role>.md`
  * (Role & Objective / Input Contract / Strict Guardrails / Output JSON Schema / Learned
  * Project Memory). PACC reads the contract, composes the prompt, calls the provider chosen
- * for that role, validates the JSON against the declared shape and — for code-producing
- * agents — shows a diff that a human must approve before anything is written.
+ * for that role and validates JSON against the declared shape. The healer is the explicit
+ * exception to the human-approval path: it applies exact snippet replacements only after a
+ * timestamped backup and targeted Playwright validation, rolling back failed patches.
  *
  * When no provider key is configured every agent still runs, deterministically, against
  * the project's own data (offline mode). That is never dressed up as model output.
@@ -52,6 +60,26 @@ interface AgentMeta {
   producesCode: boolean;
   defaultModel: (frontier: string, fast: string) => string;
 }
+
+const HEALER_JSON_SCHEMA = {
+  batchId: 'string',
+  overallVerdict: "'automation_healed'|'application_defect'|'mixed'",
+  summary: 'string',
+  confidence: 'number (0-1)',
+  cases: [
+    {
+      testTitle: 'string',
+      specFile: 'string',
+      classification: "'automation_script_issue'|'application_defect'",
+      rootCause: 'string',
+      applicationDefectDetails: 'string | null',
+      targetFile: 'string',
+      originalSnippet: 'string',
+      replacementSnippet: 'string',
+      explanation: 'string',
+    },
+  ],
+};
 
 const AGENT_META: AgentMeta[] = [
   {
@@ -193,20 +221,18 @@ const AGENT_META: AgentMeta[] = [
     role: 'healer',
     title: 'Post-Run Self-Healing Patch Architect',
     objective:
-      'Produce the smallest safe patch that makes a failing test pass for the right reason, as full file contents, with an explanation a reviewer can audit.',
-    inputContract: 'Failing test + error + the spec/page-object source(s) involved.',
+      'Analyze every failure in the latest execution batch using its test errors, stack traces, spec source and imported Page Objects/helpers. Distinguish automation-script issues from genuine application defects, then propose exact minimal snippet replacements that can be backed up, applied, and validated against the affected Playwright spec.',
+    inputContract: 'Latest execution batch metadata + every failed/timed-out test + the complete failing spec and its imported Page Object/helper source files.',
     guardrails: [
-      'Never weaken or delete assertions to make a test pass.',
+      'Use only the single latest execution batch supplied in the prompt; never use historical failures.',
+      'Never weaken or delete business assertions to make a test pass.',
       'No sleeps — use web-first assertions and proper waits.',
-      'Only modify files supplied in the prompt; return full contents.',
-      'If the failure is a genuine product defect, say so and return no patch.',
+      'Only target a file supplied in the prompt; targetFile and specFile must be project-relative.',
+      'Use exact, unique originalSnippet text from targetFile and provide a non-empty replacementSnippet.',
+      'If the evidence indicates a genuine product defect, classify application_defect and do not propose a test-code change.',
+      'Return exactly the required JSON object with one case for each analyzed failed test; no Markdown or prose.',
     ],
-    schema: {
-      files: [{ path: 'string', action: "'create'|'modify'", content: 'string', explanation: 'string' }],
-      isProductDefect: 'boolean',
-      summary: 'string',
-      confidence: 'number (0-1)',
-    },
+    schema: HEALER_JSON_SCHEMA,
     producesCode: true,
     defaultModel: (frontier) => frontier,
   },
@@ -248,6 +274,52 @@ const REQUIRED_SECTIONS = [
 
 const FAST_MODEL_DEFAULT = 'gemini-2.5-flash';
 const FRONTIER_MODEL_DEFAULT = 'gemini-2.5-pro';
+
+interface LatestBatchMetadata extends Record<string, unknown> {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  status: string;
+  totalTests: number;
+  passed: number;
+  failed: number;
+  timedOut: number;
+  skipped: number;
+  flaky: number;
+  durationMs: number;
+  description: string;
+  mode: string;
+  environment: string;
+  browsers: string[];
+  htmlReportPath: string;
+}
+
+interface FailedTestEvidence {
+  title: string;
+  browser: string;
+  /** Duration in milliseconds. */
+  duration: number;
+  error: string;
+  stack: string;
+  specFilePath: string;
+}
+
+interface HealingEvidencePayload {
+  batchMetadata: LatestBatchMetadata | null;
+  failedTests: FailedTestEvidence[];
+  specFileContents: Array<{ specFilePath: string; contents: string }>;
+  pageObjectContents: Array<{ filePath: string; contents: string }>;
+  /** Normalized project-relative allowlist used before any automated write. */
+  allowedSourceFiles: string[];
+}
+
+interface PlaywrightValidationResult {
+  passed: boolean;
+  durationMs: number;
+  exitCode: number | null;
+  timedOut: boolean;
+  log: string;
+}
 
 function metaFor(role: AgentRole): AgentMeta {
   const meta = AGENT_META.find((m) => m.role === role);
@@ -427,9 +499,11 @@ export class AgentOrchestratorService {
   private runs = new Map<string, AgentRunResult[]>();
   /** Unified LLM client — agents inherit the global AI settings unless overridden. */
   private readonly llm: LlmClientService;
+  private readonly healingReports: HealingReportExportService;
 
-  constructor(private settingsService: SettingsService) {
+  constructor(private settingsService: SettingsService, healingReports = new HealingReportExportService()) {
     this.llm = new LlmClientService(settingsService);
+    this.healingReports = healingReports;
   }
 
   /* ── contracts ──────────────────────────────────────────────────────── */
@@ -725,6 +799,10 @@ export class AgentOrchestratorService {
   ): Promise<AgentRunResult> {
     const { root, name } = readProject(projectId);
     this.ensureContracts(root);
+    // Both latest-batch agents share one grounded, immutable snapshot for the duration of a run.
+    const healingEvidence = roles.some((role) => role === 'healer' || role === 'triager')
+      ? this.loadLatestHealingEvidence(projectId, root)
+      : null;
 
     const run: AgentRunResult = {
       runId: `AGENT-${Date.now().toString(36).toUpperCase()}-${uuidv4().slice(0, 4).toUpperCase()}`,
@@ -760,9 +838,9 @@ export class AgentOrchestratorService {
         progress(i, role, 'start', `${meta.title} started`);
 
         const config = this.roleConfigs()[role];
-        const contractPath = path.join(root, AGENTS_DIR, `${role}.md`);
+        const contractPath = assertPathWithinRoot(root, path.join(root, AGENTS_DIR, `${role}.md`));
         const contract = readIfExists(contractPath) ?? buildContractMarkdown(meta);
-        const prompt = this.composePrompt(meta, contract, input, context, previousOutput, targetPaths);
+        const prompt = this.composePrompt(meta, contract, input, context, previousOutput, targetPaths, healingEvidence ?? undefined);
 
         let output: any = null;
         let provider: AgentProvider = config.provider;
@@ -781,7 +859,16 @@ export class AgentOrchestratorService {
             ? `global ${target.provider}/${target.model}`
             : `${target.provider}/${target.model} (override)`;
 
-        if (target.available) {
+        const latestBatchAgent = role === 'healer' || role === 'triager';
+        const latestHasNoFailures = latestBatchAgent && (!healingEvidence || healingEvidence.failedTests.length === 0);
+
+        if (latestHasNoFailures) {
+          provider = 'heuristic_offline';
+          usedModel = 'latest-execution-no-failures';
+          output = this.noFailureOutput(role, healingEvidence);
+          summary = 'offline';
+          progress(i, role, 'response', String(output.summary));
+        } else if (target.available) {
           progress(i, role, 'response', `Calling ${configLabel}…`);
           const call = await this.llm.callConfiguredLlm({
             systemPrompt: this.systemPrompt(meta, contract),
@@ -795,7 +882,15 @@ export class AgentOrchestratorService {
           });
           provider = call.provider as AgentProvider;
           usedModel = call.resolvedModel || call.model;
-          output = extractJsonObject(call.text);
+          if (role === 'healer') {
+            try {
+              output = JSON.parse(call.text.trim());
+            } catch {
+              output = null;
+            }
+          } else {
+            output = extractJsonObject(call.text);
+          }
           if (!output) {
             step.status = 'error';
             step.error = 'The provider returned text that is not valid JSON for the declared Output JSON Schema.';
@@ -803,16 +898,22 @@ export class AgentOrchestratorService {
             step.finishedAt = new Date().toISOString();
             progress(i, role, 'step_error', step.error);
             run.status = 'failed';
-            run.steps = run.steps.map((s) => s);
             this.remember(run);
             throw new Error(step.error);
           }
+          if (role === 'healer') output = this.validateHealerOutput(output, healingEvidence!);
         } else {
           provider = 'heuristic_offline';
           usedModel = 'deterministic-project-analysis';
           progress(i, role, 'response', 'No provider key configured — running the agent in deterministic offline mode.');
-          output = this.offlineOutput(role, projectId, root, input, targetPaths);
+          output = this.offlineOutput(role, projectId, root, input, targetPaths, healingEvidence ?? undefined);
           summary = 'offline';
+        }
+
+        if (role === 'healer') {
+          output = await this.applyHealerCases(output as AgentHealingOutput, healingEvidence!, root, (message) =>
+            progress(i, role, 'response', message)
+          );
         }
 
         if (branchesOn(role)) {
@@ -837,12 +938,14 @@ export class AgentOrchestratorService {
         progress(i, role, 'step_done', step.summary);
       }
 
+      await this.generateHealingReport(run, healingEvidence);
       run.status = run.steps.some((s) => (s.fileChanges?.length ?? 0) > 0) ? 'awaiting_approval' : 'completed';
       run.finishedAt = new Date().toISOString();
       this.remember(run);
       progress(run.steps.length - 1, roles[roles.length - 1], 'done', `Run ${run.runId} ${run.status.replace('_', ' ')}.`);
       return run;
     } catch (err: any) {
+      await this.generateHealingReport(run, healingEvidence);
       run.status = 'failed';
       run.finishedAt = new Date().toISOString();
       const failing = run.steps.find((s) => s.status === 'running');
@@ -857,6 +960,16 @@ export class AgentOrchestratorService {
   }
 
   private systemPrompt(meta: AgentMeta, contract: string): string {
+    const healerRules = meta.role === 'healer'
+      ? [
+          'For healer runs, the canonical output schema below overrides any older schema in the project Markdown contract.',
+          'Return exactly one raw JSON object with exactly these top-level keys: batchId, overallVerdict, summary, confidence, cases.',
+          'Each case must include exactly: testTitle, specFile, classification, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, explanation.',
+          'Use the exact latest batchId from the grounded evidence, include one case for every failed/timedOut test, and use only evidence file paths.',
+          'An application_defect case must not propose a test-code change; set applicationDefectDetails to a concise, evidence-based explanation.',
+          'An automation_script_issue case must use a non-empty exact originalSnippet found once in targetFile and a non-empty replacementSnippet; never weaken/delete assertions.',
+        ]
+      : [];
     return [
       `You are the "${meta.title}" agent inside Playwright Automation Control Center (PACC).`,
       `Your contract, which is authoritative:`,
@@ -867,6 +980,7 @@ export class AgentOrchestratorService {
       `- Answer with a single JSON object that matches "Output JSON Schema". No prose outside the JSON.`,
       `- Never invent file paths: only reference files that appear in the provided project context.`,
       `- Deterministic, auditable output beats creative output.`,
+      ...healerRules,
     ].join('\n');
   }
 
@@ -876,15 +990,22 @@ export class AgentOrchestratorService {
     input: string,
     context: string,
     previousOutput: unknown,
-    targetPaths?: string[]
+    targetPaths?: string[],
+    healingEvidence?: HealingEvidencePayload
   ): string {
-    const schema = (parseSections(contract)['Output JSON Schema'] || JSON.stringify(meta.schema, null, 2)).trim();
+    const schema = meta.role === 'healer'
+      ? JSON.stringify(HEALER_JSON_SCHEMA, null, 2)
+      : (parseSections(contract)['Output JSON Schema'] || JSON.stringify(meta.schema, null, 2)).trim();
+    const latestBatchPayload = (meta.role === 'healer' || meta.role === 'triager') && healingEvidence
+      ? `## Grounded latest-batch failure evidence (JSON)\n${JSON.stringify(healingEvidence, null, 2)}\n`
+      : '';
     return [
       `## Task input`,
       input?.trim() || '(none provided)',
       ``,
       targetPaths?.length ? `## Target files\n${targetPaths.join('\n')}\n` : '',
       previousOutput ? `## Previous agent output\n${JSON.stringify(previousOutput, null, 2)}\n` : '',
+      latestBatchPayload,
       `## Project context`,
       context,
       ``,
@@ -893,6 +1014,487 @@ export class AgentOrchestratorService {
     ]
       .filter(Boolean)
       .join('\n');
+  }
+
+  /**
+   * Loads the newest execution and all failed/timed-out test result rows. Spec files and the
+   * transitive relative-import graph are resolved from the project root and guarded before every read.
+   */
+  private loadLatestHealingEvidence(projectId: string, root: string): HealingEvidencePayload {
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT id, description, mode, environment, browsers, status, total_tests, passed, failed,
+                timed_out, skipped, flaky, start_time AS started_at, end_time, duration_ms,
+                html_report_path
+           FROM execution_batches
+          WHERE project_id = ?
+          ORDER BY started_at DESC
+          LIMIT 1`
+      )
+      .get(projectId) as any;
+    if (!row) return { batchMetadata: null, failedTests: [], specFileContents: [], pageObjectContents: [], allowedSourceFiles: [] };
+
+    let browsers: string[] = [];
+    try {
+      const parsed = JSON.parse(row.browsers || '[]');
+      browsers = Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      browsers = [];
+    }
+    const batchMetadata: LatestBatchMetadata = {
+      id: String(row.id),
+      startedAt: String(row.started_at || ''),
+      endedAt: row.end_time ? String(row.end_time) : null,
+      status: String(row.status || ''),
+      totalTests: Number(row.total_tests || 0),
+      passed: Number(row.passed || 0),
+      failed: Number(row.failed || 0),
+      timedOut: Number(row.timed_out || 0),
+      skipped: Number(row.skipped || 0),
+      flaky: Number(row.flaky || 0),
+      durationMs: Number(row.duration_ms || 0),
+      description: String(row.description || ''),
+      mode: String(row.mode || ''),
+      environment: String(row.environment || ''),
+      browsers,
+      htmlReportPath: String(row.html_report_path || ''),
+    };
+
+    const failedRows = db
+      .prepare(
+        `SELECT test_title, browser, duration_ms, error_message, stack_trace, file_path, status
+           FROM test_results
+          WHERE execution_id = ? AND project_id = ? AND status IN ('failed', 'timedOut')
+          ORDER BY timestamp ASC`
+      )
+      .all(row.id, projectId) as any[];
+    const allowed = new Map<string, string>();
+    const failedTests: FailedTestEvidence[] = [];
+    const specFileContents: Array<{ specFilePath: string; contents: string }> = [];
+    const pageObjectContents: Array<{ filePath: string; contents: string }> = [];
+
+    const readProjectSource = (absolutePath: string): { relativePath: string; contents: string } | null => {
+      try {
+        const safe = assertPathWithinRoot(root, absolutePath);
+        const stat = fs.statSync(safe);
+        if (!stat.isFile()) return null;
+        const relativePath = path.relative(root, safe).replace(/\\/g, '/');
+        const contents = fs.readFileSync(safe, 'utf8');
+        const cap = 120_000;
+        return {
+          relativePath,
+          contents: contents.length > cap ? `${contents.slice(0, cap)}\n/* [source truncated at ${cap} characters] */` : contents,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const resolveSpec = (filePath: string): { absolutePath: string; relativePath: string } | null => {
+      try {
+        const candidate = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
+        const safe = assertPathWithinRoot(root, candidate);
+        const source = readProjectSource(safe);
+        if (!source || !/\.spec\.[cm]?[jt]sx?$/.test(source.relativePath)) return null;
+        return { absolutePath: safe, relativePath: source.relativePath };
+      } catch {
+        return null;
+      }
+    };
+
+    const resolveImportedFile = (specPath: string, request: string): string | null => {
+      if (!request.startsWith('.')) return null;
+      const base = path.resolve(path.dirname(specPath), request);
+      const attempts = [base];
+      const extension = path.extname(base).toLowerCase();
+      if (!extension) {
+        for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json']) attempts.push(`${base}${ext}`);
+        for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']) attempts.push(path.join(base, `index${ext}`));
+      } else if (extension === '.js' || extension === '.jsx' || extension === '.mjs' || extension === '.cjs') {
+        const stem = base.slice(0, -extension.length);
+        for (const ext of ['.ts', '.tsx', '.js', '.jsx']) attempts.push(`${stem}${ext}`);
+      }
+      for (const candidate of attempts) {
+        try {
+          const safe = assertPathWithinRoot(root, candidate);
+          if (fs.existsSync(safe) && fs.statSync(safe).isFile()) return safe;
+        } catch {
+          // A relative import that escapes project.rootPath is intentionally ignored.
+        }
+      }
+      return null;
+    };
+
+    const visitedImportFiles = new Set<string>();
+    const collectRelativeImports = (sourcePath: string, sourceContents: string): void => {
+      const importPattern = /(?:\bimport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s*)?|\bexport\s+(?:[\s\S]*?\s+from\s*))['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+      for (const match of sourceContents.matchAll(importPattern)) {
+        const request = match[1] || match[2] || match[3] || '';
+        const imported = resolveImportedFile(sourcePath, request);
+        if (!imported) continue;
+        const importedSource = readProjectSource(imported);
+        if (!importedSource || visitedImportFiles.has(importedSource.relativePath)) continue;
+        visitedImportFiles.add(importedSource.relativePath);
+        allowed.set(importedSource.relativePath, importedSource.contents);
+        pageObjectContents.push({ filePath: importedSource.relativePath, contents: importedSource.contents });
+        // Page Objects commonly delegate to small helper modules. Walk those relative imports too,
+        // while every candidate is resolved and checked against project.rootPath before reading.
+        collectRelativeImports(imported, importedSource.contents);
+      }
+    };
+
+    for (const result of failedRows) {
+      const spec = resolveSpec(String(result.file_path || ''));
+      const specFilePath = spec?.relativePath || String(result.file_path || '');
+      failedTests.push({
+        title: String(result.test_title || ''),
+        browser: String(result.browser || ''),
+        duration: Number(result.duration_ms || 0),
+        error: String(result.error_message || ''),
+        stack: String(result.stack_trace || ''),
+        specFilePath,
+      });
+      if (!spec) continue;
+      const source = readProjectSource(spec.absolutePath);
+      if (source && !allowed.has(source.relativePath)) {
+        allowed.set(source.relativePath, source.contents);
+        specFileContents.push({ specFilePath: source.relativePath, contents: source.contents });
+      }
+      if (source) collectRelativeImports(spec.absolutePath, source.contents);
+    }
+
+    return {
+      batchMetadata,
+      failedTests,
+      specFileContents,
+      pageObjectContents,
+      allowedSourceFiles: [...allowed.keys()].sort(),
+    };
+  }
+
+  private noFailureOutput(role: AgentRole, evidence: HealingEvidencePayload | null): any {
+    const hasBatch = Boolean(evidence?.batchMetadata);
+    const summary = hasBatch
+      ? 'Latest execution passed (0 failures to heal)'
+      : 'No latest execution batch found (0 failures to heal)';
+    if (role === 'triager') return { groups: [], summary, confidence: 1 };
+    return {
+      batchId: evidence?.batchMetadata?.id || '',
+      overallVerdict: 'automation_healed',
+      summary,
+      confidence: 1,
+      cases: [],
+      batchMetadata: evidence?.batchMetadata ?? null,
+      failedTests: [],
+    } satisfies AgentHealingOutput;
+  }
+
+  private validateHealerOutput(raw: any, evidence: HealingEvidencePayload): AgentHealingOutput {
+    const expectedKeys = ['batchId', 'overallVerdict', 'summary', 'confidence', 'cases'].sort();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Healer response must be a JSON object.');
+    if (Object.keys(raw).sort().join('|') !== expectedKeys.join('|')) {
+      throw new Error('Healer response must contain exactly batchId, overallVerdict, summary, confidence, and cases.');
+    }
+    const expectedBatchId = evidence.batchMetadata?.id || '';
+    if (typeof raw.batchId !== 'string' || raw.batchId !== expectedBatchId) {
+      throw new Error(`Healer response batchId must exactly match latest execution ${expectedBatchId || '(none)'}.`);
+    }
+    if (!['automation_healed', 'application_defect', 'mixed'].includes(raw.overallVerdict)) {
+      throw new Error('Healer response overallVerdict is invalid.');
+    }
+    if (typeof raw.summary !== 'string' || !raw.summary.trim()) throw new Error('Healer response summary must be a non-empty string.');
+    const confidence = coerceNumber(raw.confidence);
+    if (confidence === undefined || typeof raw.confidence !== 'number' || raw.confidence < 0 || raw.confidence > 1) {
+      throw new Error('Healer response confidence must be a number from 0 to 1.');
+    }
+    if (!Array.isArray(raw.cases)) throw new Error('Healer response cases must be an array.');
+
+    const caseKeys = [
+      'testTitle',
+      'specFile',
+      'classification',
+      'rootCause',
+      'applicationDefectDetails',
+      'targetFile',
+      'originalSnippet',
+      'replacementSnippet',
+      'explanation',
+    ].sort();
+    const cases: AgentHealingCase[] = raw.cases.map((candidate: any, index: number) => {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.keys(candidate).sort().join('|') !== caseKeys.join('|')) {
+        throw new Error(`Healer case ${index + 1} does not match the strict case schema.`);
+      }
+      for (const field of ['testTitle', 'specFile', 'rootCause', 'targetFile', 'originalSnippet', 'replacementSnippet', 'explanation']) {
+        if (typeof candidate[field] !== 'string') throw new Error(`Healer case ${index + 1} field ${field} must be a string.`);
+      }
+      if (!['automation_script_issue', 'application_defect'].includes(candidate.classification)) {
+        throw new Error(`Healer case ${index + 1} classification is invalid.`);
+      }
+      if (candidate.applicationDefectDetails !== null && typeof candidate.applicationDefectDetails !== 'string') {
+        throw new Error(`Healer case ${index + 1} applicationDefectDetails must be a string or null.`);
+      }
+      return {
+        testTitle: candidate.testTitle,
+        specFile: candidate.specFile,
+        classification: candidate.classification,
+        rootCause: candidate.rootCause,
+        applicationDefectDetails: candidate.applicationDefectDetails,
+        targetFile: candidate.targetFile,
+        originalSnippet: candidate.originalSnippet,
+        replacementSnippet: candidate.replacementSnippet,
+        explanation: candidate.explanation,
+      };
+    });
+    const readableSpecs = new Set(evidence.specFileContents.map((source) => source.specFilePath));
+    const requiredCases = new Set(
+      evidence.failedTests
+        .filter((test) => readableSpecs.has(test.specFilePath))
+        .map((test) => JSON.stringify([test.title, test.specFilePath]))
+    );
+    const returnedCases = new Set<string>();
+    for (const entry of cases) {
+      const key = JSON.stringify([entry.testTitle, entry.specFile]);
+      if (!requiredCases.has(key)) throw new Error(`Healer response included a case that is not a readable latest-batch failure: ${entry.testTitle}.`);
+      if (returnedCases.has(key)) throw new Error(`Healer response returned duplicate cases for ${entry.testTitle}.`);
+      returnedCases.add(key);
+    }
+    const missingCases = [...requiredCases].filter((key) => !returnedCases.has(key));
+    if (missingCases.length) throw new Error(`Healer response omitted ${missingCases.length} failed test case(s) from the latest batch.`);
+
+    return {
+      batchId: expectedBatchId,
+      overallVerdict: raw.overallVerdict,
+      summary: raw.summary.trim(),
+      confidence,
+      cases,
+      batchMetadata: evidence.batchMetadata,
+      failedTests: evidence.failedTests.map((test) => ({ ...test })),
+    };
+  }
+
+  private resolveHealerPath(root: string, rawPath: string, allowedPaths: Set<string>): { absolutePath: string; relativePath: string } {
+    const trimmed = String(rawPath || '').trim();
+    if (!trimmed) throw new Error('targetFile is empty.');
+    const candidate = path.isAbsolute(trimmed) ? trimmed : path.resolve(root, trimmed);
+    const safe = assertPathWithinRoot(root, candidate);
+    const relativePath = path.relative(root, safe).replace(/\\/g, '/');
+    if (!allowedPaths.has(relativePath)) throw new Error(`File ${relativePath} was not supplied in the grounded source context.`);
+    if (!fs.existsSync(safe) || !fs.statSync(safe).isFile()) throw new Error(`File ${relativePath} no longer exists.`);
+    return { absolutePath: safe, relativePath };
+  }
+
+  private createHealerBackup(root: string, targetPath: string): string {
+    const backupDir = assertPathWithinRoot(root, path.join(root, '.pw-control-center-backups'));
+    ensureDirSync(backupDir);
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fileName = `${timestamp}-${uuidv4().slice(0, 8)}-${path.basename(targetPath)}.bak`;
+    const backupPath = assertPathWithinRoot(root, path.join(backupDir, fileName));
+    fs.copyFileSync(assertPathWithinRoot(root, targetPath), backupPath, fs.constants.COPYFILE_EXCL);
+    return backupPath;
+  }
+
+  private async applyHealerCases(
+    output: AgentHealingOutput,
+    evidence: HealingEvidencePayload,
+    root: string,
+    onProgress: (message: string) => void
+  ): Promise<AgentHealingOutput> {
+    const allowlist = new Set(evidence.allowedSourceFiles);
+    const specAllowlist = new Set(evidence.specFileContents.map((source) => source.specFilePath));
+    const cases = output.cases.map((entry) => ({
+      ...entry,
+      codeUpdatedInProject: false,
+      validationStatus: (entry.classification === 'application_defect' ? 'NOT_RUN' : 'NOT_APPLIED') as HealingValidationStatus,
+      validationDurationMs: 0,
+      validationLog: '',
+    }));
+    const groups = new Map<string, AgentHealingCase[]>();
+
+    for (const entry of cases) {
+      if (entry.classification === 'application_defect') {
+        entry.validationStatus = 'NOT_RUN';
+        entry.validationLog = entry.applicationDefectDetails || 'Application defects are reported only; test code was not modified.';
+        continue;
+      }
+      try {
+        const spec = this.resolveHealerPath(root, entry.specFile, specAllowlist);
+        entry.specFile = spec.relativePath;
+        const group = groups.get(spec.relativePath) ?? [];
+        group.push(entry);
+        groups.set(spec.relativePath, group);
+      } catch (error: any) {
+        entry.validationStatus = 'NOT_APPLIED';
+        entry.validationLog = error?.message || String(error);
+      }
+    }
+
+    for (const [specFile, groupedCases] of groups) {
+      const patchedCases: Array<{ entry: AgentHealingCase; targetPath: string }> = [];
+      const originalBackups = new Map<string, string>();
+      const applyErrors: string[] = [];
+
+      for (const entry of groupedCases) {
+        try {
+          if (!entry.originalSnippet.trim()) throw new Error('originalSnippet must not be empty.');
+          if (!entry.replacementSnippet.trim()) throw new Error('replacementSnippet must not be empty.');
+          const target = this.resolveHealerPath(root, entry.targetFile, allowlist);
+          const current = fs.readFileSync(target.absolutePath, 'utf8');
+          const occurrences = current.split(entry.originalSnippet).length - 1;
+          if (occurrences !== 1) {
+            throw new Error(occurrences === 0
+              ? `originalSnippet was not found in ${target.relativePath}.`
+              : `originalSnippet matched ${occurrences} times in ${target.relativePath}; refusing an ambiguous patch.`);
+          }
+          const assertionCount = (text: string) => (text.match(/\b(?:expect|assert)\s*\(/g) || []).length;
+          if (assertionCount(entry.replacementSnippet) < assertionCount(entry.originalSnippet)) {
+            throw new Error('Patch refused because it removes an existing test assertion.');
+          }
+          // Keep the standing POM invariant: Page Object modules never own test assertions.
+          const pageObjectDirectories = new Set(['page', 'pages', 'pageobject', 'pageobjects', 'page-object', 'page-objects', 'page_object', 'page_objects', 'pom', 'poms']);
+          const isPageObject = target.relativePath.split('/').slice(0, -1).some((segment) => pageObjectDirectories.has(segment.toLowerCase()));
+          const updated = current.replace(entry.originalSnippet, entry.replacementSnippet);
+          if (isPageObject && /\bexpect\s*\(/.test(updated)) {
+            throw new Error('POM guardrail: expect() assertions must remain inside test(...) specs, not Page Objects.');
+          }
+          // Every write receives a fresh .bak; the first backup is also the rollback point for this spec.
+          const backupPath = this.createHealerBackup(root, target.absolutePath);
+          if (!originalBackups.has(target.absolutePath)) originalBackups.set(target.absolutePath, backupPath);
+          entry.backupFilePath = backupPath;
+          fs.writeFileSync(assertPathWithinRoot(root, target.absolutePath), updated, 'utf8');
+          entry.targetFile = target.relativePath;
+          patchedCases.push({ entry, targetPath: target.absolutePath });
+          onProgress(`Applied backed-up candidate patch to ${target.relativePath}; validating ${specFile} next.`);
+        } catch (error: any) {
+          entry.validationStatus = 'NOT_APPLIED';
+          entry.codeUpdatedInProject = false;
+          entry.validationLog = error?.message || String(error);
+          applyErrors.push(`${entry.targetFile}: ${entry.validationLog}`);
+        }
+      }
+
+      if (!patchedCases.length) continue;
+      onProgress(`Running targeted Playwright validation: npx playwright test ${specFile}`);
+      const validation = await this.runTargetedPlaywright(root, specFile, onProgress);
+      let rollbackError = '';
+      if (!validation.passed) {
+        for (const [targetPath, backupPath] of originalBackups) {
+          try {
+            fs.copyFileSync(assertPathWithinRoot(root, backupPath), assertPathWithinRoot(root, targetPath));
+          } catch (error: any) {
+            rollbackError += `${rollbackError ? '\n' : ''}Rollback failed for ${path.relative(root, targetPath)}: ${error?.message || String(error)}`;
+          }
+        }
+      }
+
+      for (const { entry } of patchedCases) {
+        entry.codeUpdatedInProject = validation.passed && !rollbackError;
+        entry.validationStatus = validation.passed && !rollbackError ? 'PASSED' : 'FAILED_ROLLED_BACK';
+        entry.validationDurationMs = validation.durationMs;
+        entry.validationLog = [
+          `Exit code: ${validation.exitCode ?? 'unavailable'} | Timed out: ${validation.timedOut} | Duration: ${(validation.durationMs / 1000).toFixed(2)}s`,
+          validation.log,
+          applyErrors.length ? `Other patch cases not applied:\n${applyErrors.join('\n')}` : '',
+          rollbackError,
+        ].filter(Boolean).join('\n').slice(-64 * 1024);
+      }
+      onProgress(validation.passed && !rollbackError
+        ? `Validation passed for ${specFile} in ${(validation.durationMs / 1000).toFixed(2)}s; project source kept.`
+        : rollbackError
+        ? `Validation failed for ${specFile}; rollback reported an error: ${rollbackError}`
+        : `Validation failed for ${specFile}; target file(s) restored from .pw-control-center-backups.`);
+    }
+
+    const passed = cases.filter((entry) => entry.validationStatus === 'PASSED').length;
+    const rolledBack = cases.filter((entry) => entry.validationStatus === 'FAILED_ROLLED_BACK').length;
+    if (rolledBack) output.summary = `${output.summary} ${rolledBack} automation patch(es) failed validation and were rolled back.`;
+    else if (passed) output.summary = `${output.summary} ${passed} automation patch(es) passed targeted validation and remain in the project.`;
+    output.cases = cases;
+    output.batchMetadata = evidence.batchMetadata;
+    output.failedTests = evidence.failedTests.map((test) => ({ ...test }));
+    return output;
+  }
+
+  private runTargetedPlaywright(
+    projectRoot: string,
+    specFile: string,
+    onOutput: (message: string) => void
+  ): Promise<PlaywrightValidationResult> {
+    const startedAt = Date.now();
+    const executable = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    const args = ['playwright', 'test', specFile];
+    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', npm_config_yes: 'true' };
+    let log = '';
+    let timedOut = false;
+    let spawnError = '';
+    const cap = 64 * 1024;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | null = null;
+      const finish = (exitCode: number | null) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (spawnError) log = `${log}${log ? '\n' : ''}[PACC] Could not launch npx: ${spawnError}`;
+        if (timedOut) log = `${log}${log ? '\n' : ''}[PACC] Targeted Playwright validation timed out after 120 seconds.`;
+        const durationMs = Date.now() - startedAt;
+        resolve({ passed: exitCode === 0 && !timedOut && !spawnError, durationMs, exitCode, timedOut, log: log.slice(-cap) });
+      };
+      const append = (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        if (log.length < cap) log += text.slice(0, cap - log.length);
+        for (const line of text.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) onOutput(line.slice(0, 400));
+      };
+      let child;
+      try {
+        child = spawn(executable, args, { cwd: projectRoot, env, shell: process.platform === 'win32' });
+      } catch (error: any) {
+        spawnError = error?.message || String(error);
+        finish(null);
+        return;
+      }
+      timer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill('SIGKILL'); } catch { /* process already exited */ }
+      }, 120_000);
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+      child.on('error', (error) => {
+        spawnError = error?.message || String(error);
+      });
+      child.on('close', (code) => finish(code));
+    });
+  }
+
+  private async generateHealingReport(run: AgentRunResult, evidence: HealingEvidencePayload | null): Promise<void> {
+    const step = run.steps.find((candidate) => candidate.role === 'healer' && candidate.output);
+    if (!step || !step.output || typeof step.output !== 'object') return;
+    const output = step.output as AgentHealingOutput;
+    if (output.reportArtifacts) return;
+    try {
+      const summary: HealingReportArtifactSummary = await this.healingReports.generate({
+        agentRunId: run.runId,
+        batchMetadata: evidence?.batchMetadata ?? output.batchMetadata ?? null,
+        output,
+      });
+      output.reportArtifacts = summary;
+    } catch (error: any) {
+      output.reportError = error?.message || String(error);
+      step.summary = `${step.summary}${step.summary ? ' ' : ''}Report export failed: ${output.reportError}`;
+    }
+    step.output = output;
+    this.remember(run);
+  }
+
+  /** Resolve a generated healing artifact for the IPC and download-serving surfaces. */
+  getHealingReportArtifactPath(agentRunId: string, kind: HealingReportKind): string {
+    return this.healingReports.getArtifactPath(agentRunId, kind === 'bundle' ? 'bundle' : 'pdf');
+  }
+
+  /** Resolve the latest archived Playwright report for the desktop Open action. */
+  getHealingHtmlReportPath(batchId: string): string {
+    return this.healingReports.getExecutionHtmlReportPath(batchId);
   }
 
   /** Compact, deterministic project snapshot shared by every agent in the run. */
@@ -970,26 +1572,44 @@ export class AgentOrchestratorService {
 
   /* ── deterministic offline implementations (no provider configured) ──── */
 
-  private offlineOutput(role: AgentRole, projectId: string, root: string, input: string, targetPaths?: string[]): any {
+  private offlineOutput(
+    role: AgentRole,
+    projectId: string,
+    root: string,
+    input: string,
+    targetPaths?: string[],
+    healingEvidence?: HealingEvidencePayload
+  ): any {
     const db = getDb();
     const latest = getLatestBatchRow(db, projectId);
 
     if (role === 'triager') {
-      const rows = latest ? listFailureRowsForBatch(db, latest.id) : [];
+      const rows = healingEvidence?.failedTests ?? [];
       const groups = new Map<string, any>();
       for (const row of rows) {
-        const key = `${row.category}`;
-        const group = groups.get(key) || { rootCause: `${row.category} (deterministic grouping by recorded category)`, category: row.category, testTitles: [], evidence: [], recommendation: row.recommended_action };
-        group.testTitles.push(row.test_title);
-        group.evidence.push(String(row.error_message || '').split('\n')[0].slice(0, 160));
-        groups.set(key, group);
+        const text = `${row.error}\n${row.stack}`;
+        const category = /timeout|timed out/i.test(text)
+          ? 'Timeout Issue'
+          : /locator|selector|strict mode|element.*not found/i.test(text)
+          ? 'Locator Issue'
+          : 'Unknown';
+        const group = groups.get(category) || {
+          rootCause: `${category} (deterministic grouping from latest-batch failure evidence)`,
+          category,
+          testTitles: [],
+          evidence: [],
+          recommendation: 'Review the supplied error and stack trace; configure an AI provider for semantic triage.',
+        };
+        group.testTitles.push(row.title);
+        group.evidence.push(String(row.error || '').split('\n')[0].slice(0, 160));
+        groups.set(category, group);
       }
       return {
         groups: Array.from(groups.values()),
         summary: latest
-          ? `Latest execution ${latest.id}: ${rows.length} failure(s) across ${groups.size} category group(s).`
+          ? `Latest execution ${latest.id}: ${rows.length} failure(s) across ${groups.size} deterministic category group(s).`
           : 'No execution recorded yet.',
-        confidence: 0.6,
+        confidence: 0.4,
       };
     }
 
@@ -1095,10 +1715,21 @@ export class AgentOrchestratorService {
       };
     }
 
-    if (role === 'generator' || role === 'healer') {
+    if (role === 'healer') {
+      return {
+        batchId: healingEvidence?.batchMetadata?.id || latest?.id || '',
+        overallVerdict: 'mixed',
+        summary: 'AI provider unavailable; the latest-batch failures were grounded, but no automated classification or code change was made.',
+        confidence: 0,
+        cases: [],
+        batchMetadata: healingEvidence?.batchMetadata ?? null,
+        failedTests: (healingEvidence?.failedTests || []).map((test) => ({ ...test })),
+      } satisfies AgentHealingOutput;
+    }
+
+    if (role === 'generator') {
       return {
         files: [],
-        ...(role === 'healer' ? { isProductDefect: false } : {}),
         summary:
           'Offline mode never authors code. Configure an AI provider for this role (Settings → AI, then pick the model per agent) or use the deterministic Flow & Impact Studio.',
         confidence: 0,

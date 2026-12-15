@@ -95,6 +95,10 @@ const controlCenterAPI = {
     runAgentWorkflow: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, request),
     approveAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_APPROVE, request),
     rejectAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_REJECT, request),
+    /** Copies a generated healing PDF or bundle to a user-selected path in Electron. */
+    downloadHealingReport: (agentRunId, kind) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HEALING_DOWNLOAD, agentRunId, kind),
+    /** Opens the archived latest-batch Playwright HTML report in the OS browser. */
+    openHealingHtmlReport: (batchId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HEALING_OPEN_HTML, batchId),
     onAgentProgress: (cb) => {
         const listener = (_, payload) => cb(payload);
         electron_1.ipcRenderer.on(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, listener);

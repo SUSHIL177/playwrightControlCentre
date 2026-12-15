@@ -161,6 +161,11 @@ const controlCenterAPI = {
     ipcRenderer.invoke(IPC.AGENT_APPROVE, request),
   rejectAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
     ipcRenderer.invoke(IPC.AGENT_REJECT, request),
+  /** Copies a generated healing PDF or bundle to a user-selected path in Electron. */
+  downloadHealingReport: (agentRunId: string, kind: 'pdf' | 'bundle'): Promise<{ ok: boolean; cancelled?: boolean; filePath?: string; message: string }> =>
+    ipcRenderer.invoke(IPC.AGENT_HEALING_DOWNLOAD, agentRunId, kind),
+  /** Opens the archived latest-batch Playwright HTML report in the OS browser. */
+  openHealingHtmlReport: (batchId: string): Promise<boolean> => ipcRenderer.invoke(IPC.AGENT_HEALING_OPEN_HTML, batchId),
   onAgentProgress: (cb: (event: AgentProgressEvent) => void) => {
     const listener = (_: unknown, payload: AgentProgressEvent) => cb(payload);
     ipcRenderer.on(IPC.AGENT_PROGRESS_EVENT, listener);
