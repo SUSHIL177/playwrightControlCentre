@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipcChannels';
 import {
   AppSettings,
+  AiConnectionTest,
   ApplyAllAuditFixesResult,
   ApplyAuditFixRequest,
   ApplyAuditFixResult,
@@ -186,6 +187,7 @@ const controlCenterAPI = {
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_GET),
   saveSettings: (settings: AppSettings): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_SAVE, settings),
   saveApiKey: (key: string): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_SAVE_API_KEY, key),
+  testAiConnection: (): Promise<AiConnectionTest> => ipcRenderer.invoke(IPC.SETTINGS_TEST_AI),
 };
 
 contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

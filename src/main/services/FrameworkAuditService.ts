@@ -4,6 +4,8 @@ import crypto from 'crypto';
 import { getDb } from '../database/db';
 import { assertPathWithinRoot } from '../utils/pathSecurity';
 import { SettingsService } from './SettingsService';
+import { chatCompletion } from './AiProviderClient';
+import { isAiProviderConfigured } from '../../shared/aiProviders';
 import {
   FrameworkAuditReport,
   AuditFinding,
@@ -1828,50 +1830,11 @@ export class FrameworkAuditService {
   /* ── Optional AI enrichment (deterministic fallback always wins on error) ── */
   private async queryLlm(prompt: string): Promise<string> {
     const settings = this.settingsService.getSettings();
-    const provider = settings.ai.provider;
     const apiKey = this.settingsService.getApiKey();
     const signal = AbortSignal.timeout(AI_TIMEOUT_MS);
-
-    if (provider === 'gemini') {
-      if (!apiKey) throw new Error('Gemini selected but no API key configured.');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${settings.ai.model || 'gemini-2.5-flash'}:generateContent?key=${apiKey}`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
-      });
-      const data: any = await resp.json().catch(() => null);
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) throw new Error('Gemini returned an empty response.');
-      return text;
-    }
-    if (provider === 'openai' || provider === 'ollama') {
-      const baseUrl = provider === 'ollama'
-        ? settings.ai.endpoint || 'http://localhost:11434/v1'
-        : settings.ai.endpoint || 'https://api.openai.com/v1';
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        },
-        signal,
-        body: JSON.stringify({
-          model: settings.ai.model || (provider === 'ollama' ? 'llama3.1' : 'gpt-4o-mini'),
-          messages: [{ role: 'user', content: prompt }],
-          response_format: { type: 'json_object' },
-        }),
-      });
-      const data: any = await resp.json().catch(() => null);
-      const text = data?.choices?.[0]?.message?.content;
-      if (!text) throw new Error('LLM returned an empty response.');
-      return text;
-    }
-    throw new Error(`Provider "${provider}" cannot enrich audits.`);
+    // Shared router → honours the custom Base URL for any OpenAI-compatible gateway.
+    const result = await chatCompletion({ settings: settings.ai, apiKey, user: prompt, json: true, signal });
+    return result.text;
   }
 
   /**
@@ -1881,9 +1844,9 @@ export class FrameworkAuditService {
    */
   private async maybeEnrichWithLlm(findings: AuditFinding[]): Promise<void> {
     const settings = this.settingsService.getSettings();
-    if (!settings.ai?.analysisEnabled || settings.ai.provider === 'heuristic_offline') return;
+    if (!settings.ai?.analysisEnabled) return;
     const apiKey = this.settingsService.getApiKey();
-    if (!apiKey && settings.ai.provider !== 'ollama') return;
+    if (!isAiProviderConfigured(settings.ai, Boolean(apiKey))) return;
 
     const candidates = findings.filter((f) => f.ruleId === 'pom-raw-locator-in-spec' && f.isAutoFixable).slice(0, 3);
     for (const finding of candidates) {

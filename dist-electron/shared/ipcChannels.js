@@ -64,6 +64,8 @@ exports.IPC = {
     SETTINGS_GET: 'settings:get',
     SETTINGS_SAVE: 'settings:save',
     SETTINGS_SAVE_API_KEY: 'settings:save-api-key',
+    /** Minimal 1-token round-trip against the configured provider (Settings → Test Connection). */
+    SETTINGS_TEST_AI: 'settings:test-ai',
     SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
     // Deterministic Flow & Impact Studio (zero AI)
     FLOW_LIST_PAGE_OBJECTS: 'flow:list-page-objects',

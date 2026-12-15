@@ -236,13 +236,40 @@ export interface ScheduleConfig {
   notifyEmail?: string;
 }
 
+/**
+ * Every provider PACC can talk to.
+ *  - `gemini`            Google Generative Language API
+ *  - `openai-compatible` any gateway speaking the OpenAI `/chat/completions` dialect
+ *                        (OpenRouter, Groq, NVIDIA NIM, Mistral, GitHub Models, custom)
+ *  - `ollama`            local Ollama server (also OpenAI-compatible)
+ *  - `heuristic_offline` no network calls at all
+ */
+export type AIProviderId = 'gemini' | 'openai-compatible' | 'ollama' | 'heuristic_offline';
+
 export interface AIProviderSettings {
-  provider: 'gemini' | 'openai' | 'ollama' | 'heuristic_offline';
+  provider: AIProviderId;
   apiKeyConfigured: boolean;
   model: string;
+  /** Canonical Base URL (e.g. `https://openrouter.ai/api/v1`). Empty → provider default. */
+  baseUrl: string;
+  /** @deprecated legacy alias of `baseUrl`; still honoured when `baseUrl` is empty. */
   endpoint: string;
   analysisEnabled: boolean;
   healingEnabled: boolean;
+}
+
+/** Result of `testAiConnection()` — one minimal round-trip to the active provider. */
+export interface AiConnectionTest {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  provider: AIProviderId;
+  model: string;
+  /** Endpoint actually called (empty for the offline engine). */
+  baseUrl: string;
+  /** HTTP status of the test request when one was made. */
+  status?: number;
+  testedAt: string;
 }
 
 export interface AppSettings {
@@ -256,6 +283,12 @@ export interface AppSettings {
   flakyMinRuns: number;
   theme: 'dark' | 'light';
   ai: AIProviderSettings;
+  /**
+   * Mirror of `ai.baseUrl` kept at the top level for API compatibility.
+   * `SettingsService` always derives it from `ai.baseUrl` on read and folds it back on write,
+   * so the two can never disagree — `ai.baseUrl` is the single source of truth.
+   */
+  aiBaseUrl?: string;
 }
 
 export interface GitImportRequest {
@@ -666,7 +699,7 @@ export type AgentRole =
   | 'healer'
   | 'optimizer';
 
-export type AgentProvider = 'gemini' | 'openai' | 'ollama' | 'heuristic_offline';
+export type AgentProvider = 'gemini' | 'openai-compatible' | 'ollama' | 'heuristic_offline';
 
 export interface AgentRoleConfig {
   role: AgentRole;

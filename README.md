@@ -1,5 +1,13 @@
 # Playwright Automation Control Center v1.14.0
 
+## What's New in v1.15.0 (any OpenAI-compatible provider · custom Base URL · Test Connection)
+
+1. **Bring your own gateway (`src/shared/aiProviders.ts`, `src/main/services/AiProviderClient.ts`)**: Settings → AI Provider now offers **Google Gemini API**, **OpenAI / Compatible API (OpenRouter, Groq, Custom)** and **Ollama (Local)**. Every model call in PACC — failure classification, self-healing, the Framework Auditor and the AI Agent Hub — is routed through one client, so a custom Base URL applies everywhere at once. Compatible/Ollama requests go to `${baseUrl}/chat/completions` (trailing slashes stripped) with `Authorization: Bearer <key>` and the configured model name; Ollama needs no key.
+2. **Base URL field + quick-fill presets (`IntelligenceAndSchedulerPages.tsx`)**: selecting the compatible provider reveals a Base URL input (`placeholder="https://openrouter.ai/api/v1"`) plus one-click pills for **OpenRouter**, **Groq**, **NVIDIA NIM**, **OpenAI**, **Mistral** and **GitHub Models**. Switching providers swaps a built-in/preset URL for that provider's default while preserving anything you typed yourself; the UI also shows the exact `/chat/completions` endpoint that will be called.
+3. **Test Connection**: a button beside **Save Settings** stores any freshly typed key, saves the form and sends a minimal 1-token probe (`testAiConnection()` over IPC + the hosted RPC bridge) to the active provider. The inline badge reports the measured latency on success and an actionable failure otherwise — 401 (key rejected), 403 (model not allowed), 404 (Base URL wrong), 429 (rate limited), timeouts and unreachable hosts are all distinguished. The offline engine reports "offline" instead of pretending to connect.
+4. **Persistence (`SettingsService.ts`)**: `ai.baseUrl` is the canonical field (`AppSettings.aiBaseUrl` is kept as a derived mirror), normalised and persisted alongside provider/model; legacy `endpoint` keeps pointing at the same gateway, and settings saved as the old `openai` provider keep using `https://api.openai.com/v1` instead of silently moving hosts.
+5. **Verification**: `npm run verify:ai` spins up a local OpenAI-compatible gateway (no internet, no real keys) and asserts URL construction, Bearer auth, model/1-token payload, latency reporting, 401 handling, key-free Ollama, offline no-network behaviour and Base URL persistence (32 checks). `npm run verify:ui` additionally covers the provider dropdown, Base URL field, preset pills and the inline Test Connection badge.
+
 ## What's New in v1.14.0 (auto post-run failure analysis · full Re-Scan Project · runtime self-healing removed)
 
 **Auto post-run failure analysis — no more manual "Analyze Failures"**
@@ -197,7 +205,7 @@ Environment variables: `PACC_PORT` (default 8080), `PACC_HOST` (default 0.0.0.0)
 
 Notes & limits: Headed browser runs are desktop-only by definition on a server; local-path import is limited to the caller's own cloned workspace (use Git import); each user's Playwright suite still needs its dependencies installed where pacc cloned it (pacc does not run `npm install` on remote repos for you); report "sharing" is the authenticated `/reports/…` URL, not a LAN port.
 
-Verification (all passing): `npm run typecheck`, `npm run build`, `node scripts/verify/healing-e2e.js` (6/6), `node scripts/verify/ui-smoke.js` (30/30 checks), plus a scripted HTTP smoke of the hosted mode: `/setup` bootstrap, admin → member creation, member 403 on admin endpoints, login throttling, SPA + asset serving, authenticated `/reports` traversal guard, per-user tenant databases, logout/session invalidation.
+Verification (all passing): `npm run typecheck`, `npm run build`, `node scripts/verify/healing-e2e.js` (6/6), `node scripts/verify/ui-smoke.js`, `node scripts/verify/ai-providers.js` (32/32 checks), plus a scripted HTTP smoke of the hosted mode: `/setup` bootstrap, admin → member creation, member 403 on admin endpoints, login throttling, SPA + asset serving, authenticated `/reports` traversal guard, per-user tenant databases, logout/session invalidation.
 
 ## What's New in v1.4.1 (AI-driven repair, self-correction, fresh artifact previews)
 

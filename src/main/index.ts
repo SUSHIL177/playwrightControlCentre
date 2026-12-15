@@ -466,6 +466,9 @@ function registerIpcHandlers(): void {
     settingsService.saveApiKey(key);
     return settingsService.getSettings();
   });
+
+  // Verify the active provider (Gemini / any OpenAI-compatible Base URL / Ollama) end to end.
+  ipcMain.handle(IPC.SETTINGS_TEST_AI, () => settingsService.testAiConnection());
 }
 
 app.whenReady().then(async () => {

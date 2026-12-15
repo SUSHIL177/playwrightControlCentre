@@ -117,6 +117,7 @@ let proposalState = {
   createdAt: new Date().toISOString(),
 };
 let proposalList = [];
+let aiTestCalls = 0;
 
 const FAILURE = {
   id: 'fail-1',
@@ -196,7 +197,7 @@ const ARTIFACT = {
   modifiedAt: '2026-11-23T07:15:00.000Z',
 };
 
-const settings = {
+let settings = {
   defaultProjectId: 'p1',
   defaultBrowser: 'chromium',
   defaultEnvironment: 'staging',
@@ -206,7 +207,16 @@ const settings = {
   reportRetentionDays: 30,
   flakyMinRuns: 3,
   theme: 'dark',
-  ai: { provider: 'openai', apiKeyConfigured: true, model: 'gpt-4o-mini', endpoint: '', analysisEnabled: true, healingEnabled: true },
+  ai: {
+    provider: 'openai-compatible',
+    apiKeyConfigured: true,
+    model: 'gpt-4o-mini',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    endpoint: 'https://openrouter.ai/api/v1',
+    analysisEnabled: true,
+    healingEnabled: true,
+  },
+  aiBaseUrl: 'https://openrouter.ai/api/v1',
 };
 
 // ── jsdom ────────────────────────────────────────────────────────────────────
@@ -444,7 +454,23 @@ const mock = {
     message: 'Preparing browser download.',
   }),
   getSettings: async () => settings,
-  saveSettings: async (s) => s,
+  saveSettings: async (s) => {
+    settings = { ...s, ai: { ...s.ai, baseUrl: String(s.ai?.baseUrl || '').replace(/\/+$/, '') }, aiBaseUrl: String(s.ai?.baseUrl || '').replace(/\/+$/, '') };
+    return settings;
+  },
+  testAiConnection: async () => {
+    aiTestCalls += 1;
+    return {
+      ok: true,
+      message: `Connected to ${settings.ai.baseUrl} · ${settings.ai.model} responded in 312 ms (HTTP 200).`,
+      latencyMs: 312,
+      provider: settings.ai.provider,
+      model: settings.ai.model,
+      baseUrl: settings.ai.baseUrl,
+      status: 200,
+      testedAt: new Date().toISOString(),
+    };
+  },
   saveApiKey: async () => undefined,
   listProjectsConfigured: undefined, // not used
 };
@@ -646,6 +672,63 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
     if (label === 'Execution Center' && isRunningFlag()) {
       check('Execution Center shows Stop Running Batch while running', bodyText().includes('Stop Running Batch'));
     }
+  }
+
+  // Settings → AI provider (custom Base URL, presets, Test Connection)
+  nav('Settings'); await flush(300);
+  const providerSelect = window.document.querySelector('[data-testid="ai-provider-select"]');
+  check('AI provider dropdown renders', !!providerSelect);
+  const providerLabels = providerSelect ? [...providerSelect.options].map((o) => (o.textContent || '').trim()) : [];
+  check(
+    'provider dropdown offers Gemini, OpenAI-compatible and Ollama',
+    providerLabels.includes('Google Gemini API') &&
+      providerLabels.some((l) => l === 'OpenAI / Compatible API (OpenRouter, Groq, Custom)') &&
+      providerLabels.some((l) => l === 'Ollama (Local)')
+  );
+  const baseUrlInput = window.document.querySelector('[data-testid="ai-base-url-input"]');
+  check('Base URL input renders for the OpenAI-compatible provider', !!baseUrlInput && baseUrlInput.placeholder === 'https://openrouter.ai/api/v1');
+  const presetLabels = ['OpenRouter', 'Groq', 'NVIDIA NIM', 'OpenAI'];
+  const presetBtns = presetLabels.map((label) =>
+    [...window.document.querySelectorAll('[data-testid^="ai-preset-"]')].find((b) => (b.textContent || '').trim() === label)
+  );
+  check('quick-fill preset pills render (OpenRouter / Groq / NVIDIA NIM / OpenAI)', presetBtns.every(Boolean));
+  const groqBtn = presetBtns[1];
+  if (groqBtn && baseUrlInput) {
+    click(groqBtn);
+    await flush(200);
+    const input = window.document.querySelector('[data-testid="ai-base-url-input"]');
+    check('clicking a preset populates the Base URL automatically', (input?.value || '') === 'https://api.groq.com/openai/v1');
+  }
+  const testBtn = window.document.querySelector('[data-testid="ai-test-connection"]');
+  check('Test Connection button renders beside Save Settings', !!testBtn && /Test Connection/.test(testBtn.textContent || ''));
+  if (testBtn) {
+    click(testBtn);
+    await flush(400);
+  }
+  const testBadge = window.document.querySelector('[data-testid="ai-test-result"]');
+  check('Test Connection reports a successful probe inline', !!testBadge && /Connection OK/.test(testBadge.textContent || ''));
+  check('success badge shows the measured latency', /312 ms/.test(testBadge?.textContent || ''));
+  check('Test Connection saved the form and called the backend exactly once', aiTestCalls === 1);
+
+  // Switching to Ollama keeps a Base URL field and shows the local default.
+  const selectEl = window.document.querySelector('[data-testid="ai-provider-select"]');
+  if (selectEl) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+    setter.call(selectEl, 'ollama');
+    selectEl.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await flush(250);
+  }
+  const ollamaBase = window.document.querySelector('[data-testid="ai-base-url-input"]');
+  check('Ollama still exposes a Base URL field', !!ollamaBase && ollamaBase.placeholder === 'https://openrouter.ai/api/v1');
+  check('Ollama pre-fills its local endpoint', (ollamaBase?.value || '') === 'http://localhost:11434/v1');
+  check('Ollama hides the cloud preset pills', !window.document.querySelector('[data-testid="ai-preset-groq"]'));
+
+  // back to the compatible provider for any later assertions
+  if (selectEl) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+    setter.call(selectEl, 'openai-compatible');
+    selectEl.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await flush(200);
   }
 
   // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
