@@ -462,13 +462,20 @@ function registerIpcHandlers(): void {
     return settingsService.saveSettings(settings);
   });
 
-  ipcMain.handle(IPC.SETTINGS_SAVE_API_KEY, (_, key: string) => {
-    settingsService.saveApiKey(key);
+  ipcMain.handle(IPC.SETTINGS_SAVE_API_KEY, (_, key: string, provider?: string) => {
+    // Per-provider encrypted storage (credentials.enc.json + safeStorage/DPAPI).
+    settingsService.saveApiKey(key, provider);
     return settingsService.getSettings();
   });
 
   // Verify the active provider (Gemini / any OpenAI-compatible Base URL / Ollama) end to end.
   ipcMain.handle(IPC.SETTINGS_TEST_AI, () => settingsService.testAiConnection());
+  ipcMain.handle(IPC.SETTINGS_LIST_MODELS, (_, provider?: string, baseUrl?: string) =>
+    settingsService.listProviderModels(provider, baseUrl)
+  );
+  ipcMain.handle(IPC.SETTINGS_CREDENTIAL_STATUS, (_, provider?: string) => settingsService.getCredentialStatus(provider));
+  ipcMain.handle(IPC.SETTINGS_CLEAR_CREDENTIAL, (_, provider?: string) => settingsService.clearCredential(provider));
+  ipcMain.handle(IPC.SETTINGS_STORAGE_INFO, () => settingsService.getStorageInfo());
 }
 
 app.whenReady().then(async () => {

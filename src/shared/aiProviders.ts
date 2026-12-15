@@ -82,6 +82,22 @@ export const DEFAULT_AI_BASE_URLS: Record<AIProviderId, string> = {
   ollama: 'http://localhost:11434/v1',
 };
 
+/** Curated Gemini models used when no key is stored (or the catalogue call fails). */
+export const CURATED_GEMINI_MODELS: string[] = [
+  'gemini-3.1-pro-preview',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+];
+
+/** Model suggestions when a gateway cannot be reached. */
+export const CURATED_COMPATIBLE_MODELS: string[] = [
+  'openrouter/free',
+  'cohere/north-mini-code:free',
+  'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'openai/gpt-4o-mini',
+  'anthropic/claude-sonnet-4',
+];
+
 /** Fallback model per provider when the user has not entered one. */
 export const DEFAULT_AI_MODELS: Record<AIProviderId, string> = {
   heuristic_offline: 'deterministic-rule-engine',
@@ -155,6 +171,22 @@ export function chatCompletionsUrl(baseUrl: string): string {
 /** Gemini's `generateContent` URL for a model. */
 export function geminiGenerateUrl(model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model || DEFAULT_AI_MODELS.gemini}:generateContent`;
+}
+
+/** `GET ${base}/models` for any OpenAI-compatible gateway (OpenRouter lists publicly). */
+export function modelsUrl(baseUrl: string): string {
+  return `${normalizeBaseUrl(baseUrl) || DEFAULT_AI_BASE_URLS['openai-compatible']}/models`;
+}
+
+/** Ollama exposes `/api/tags` next to (not under) its OpenAI-compatible `/v1` prefix. */
+export function ollamaTagsUrl(baseUrl: string): string {
+  const base = normalizeBaseUrl(baseUrl) || DEFAULT_AI_BASE_URLS.ollama;
+  return `${base.replace(/\/v1$/i, '')}/api/tags`;
+}
+
+/** Gemini model catalogue (API keys are optional for this endpoint's failure modes). */
+export function geminiModelsUrl(apiKey: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
 }
 
 /** A provider needs a key unless it is local (Ollama) or offline. */

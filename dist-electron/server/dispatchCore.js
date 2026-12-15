@@ -344,10 +344,19 @@ function createDispatch(services, hooks) {
             case 'saveSettings':
                 return settingsService.saveSettings(args[0]);
             case 'saveApiKey':
-                settingsService.saveApiKey(args[0]);
+                // args[1] is the provider the key belongs to (Settings saves per provider).
+                settingsService.saveApiKey(args[0], args[1]);
                 return settingsService.getSettings();
             case 'testAiConnection':
                 return settingsService.testAiConnection();
+            case 'listProviderModels':
+                return settingsService.listProviderModels(args[0], args[1]);
+            case 'getCredentialStatus':
+                return settingsService.getCredentialStatus(args[0]);
+            case 'clearCredential':
+                return settingsService.clearCredential(args[0]);
+            case 'getStorageInfo':
+                return settingsService.getStorageInfo();
             default:
                 throw new Error(`Unknown RPC method: ${method}`);
         }

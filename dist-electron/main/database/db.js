@@ -3,8 +3,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PersistentSqliteDB = void 0;
+exports.LEGACY_DB_FILE_NAME = exports.DB_FILE_NAME = exports.PersistentSqliteDB = void 0;
 exports.initDb = initDb;
+exports.flushDb = flushDb;
+exports.desktopDbPath = desktopDbPath;
 exports.openUserDatabase = openUserDatabase;
 exports.openRawDatabase = openRawDatabase;
 exports.closeUserDatabase = closeUserDatabase;
@@ -119,13 +121,45 @@ async function openDatabase(filePath, migrate = true) {
         runMigrations(db);
     return db;
 }
-/** Desktop / single-tenant bootstrap — unchanged behavior (data stays in the app's userData dir). */
+/** Canonical database file name (inside `<userData>/data/`). */
+exports.DB_FILE_NAME = 'control-center.db';
+/** Pre-1.16 installs used this name — migrated once, then kept untouched as a backup. */
+exports.LEGACY_DB_FILE_NAME = 'playwright_control_center.sqlite';
+/**
+ * Desktop / single-tenant bootstrap. Settings, credentials metadata and all run history live in
+ * `<userData>/data/control-center.db`; an existing legacy database is copied over once so
+ * upgrades never lose data.
+ */
 async function initDb() {
     if (dbInstance)
         return dbInstance;
-    const dbPath = path_1.default.join((0, tenant_1.defaultDataRoot)(), 'data', 'playwright_control_center.sqlite');
+    const dataDir = path_1.default.join((0, tenant_1.defaultDataRoot)(), 'data');
+    const dbPath = path_1.default.join(dataDir, exports.DB_FILE_NAME);
+    const legacyPath = path_1.default.join(dataDir, exports.LEGACY_DB_FILE_NAME);
+    if (!fs_1.default.existsSync(dbPath) && fs_1.default.existsSync(legacyPath)) {
+        try {
+            (0, pathSecurity_1.ensureDirSync)(dataDir);
+            fs_1.default.copyFileSync(legacyPath, dbPath);
+        }
+        catch (err) {
+            console.error('[SQLite Migration] Could not copy the legacy database:', err);
+        }
+    }
     dbInstance = await openDatabase(dbPath);
     return dbInstance;
+}
+/** Force the open database to disk synchronously (used after settings/credential writes). */
+function flushDb() {
+    try {
+        dbInstance?.flush();
+    }
+    catch (err) {
+        console.error('[SQLite Flush Error]:', err);
+    }
+}
+/** Absolute path of the desktop database file (shown in Settings → storage info). */
+function desktopDbPath() {
+    return path_1.default.join((0, tenant_1.defaultDataRoot)(), 'data', exports.DB_FILE_NAME);
 }
 /**
  * Hosted mode: open (or create) the private database for one tenant. Every user gets a
@@ -136,7 +170,18 @@ async function openUserDatabase(tenantRoot, userId) {
     const cached = userDatabases.get(userId);
     if (cached)
         return cached;
-    const dbPath = path_1.default.join(tenantRoot, 'data', 'playwright_control_center.sqlite');
+    const dataDir = path_1.default.join(tenantRoot, 'data');
+    const dbPath = path_1.default.join(dataDir, exports.DB_FILE_NAME);
+    const legacyPath = path_1.default.join(dataDir, exports.LEGACY_DB_FILE_NAME);
+    if (!fs_1.default.existsSync(dbPath) && fs_1.default.existsSync(legacyPath)) {
+        try {
+            (0, pathSecurity_1.ensureDirSync)(dataDir);
+            fs_1.default.copyFileSync(legacyPath, dbPath);
+        }
+        catch (err) {
+            console.error('[SQLite Migration] Could not copy the legacy tenant database:', err);
+        }
+    }
     const db = await openDatabase(dbPath);
     userDatabases.set(userId, db);
     return db;

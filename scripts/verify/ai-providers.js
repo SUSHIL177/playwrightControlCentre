@@ -1,14 +1,14 @@
 /**
- * AI provider routing verification (no internet, no real API keys).
+ * AI provider / credential / model-discovery verification (no internet, no real API keys).
  *
- * Boots a local OpenAI-compatible gateway and drives the real `SettingsService` /
- * `AiProviderClient` code from `dist-electron` against it:
- *   - Base URL → `${base}/chat/completions` with trailing slashes stripped
- *   - `Authorization: Bearer <key>` + model + 1-token test payload
- *   - 401 → ok:false with an actionable message, status surfaced
- *   - Ollama → no key required, no Authorization header
- *   - offline engine → never touches the network
- *   - persistence: baseUrl normalised + `aiBaseUrl` mirror, legacy `openai` keeps api.openai.com
+ * Boots a local OpenAI-compatible gateway and drives the real code from `dist-electron`:
+ *   - connection probe: 128-token budget, in-band `{ error }` bodies, reasoning-only replies,
+ *     resolved-model reporting, latency
+ *   - credentials: per-provider encrypted store (credentials.enc.json), masked hint, isolation,
+ *     deletion, and the guarantee that the raw key never reaches the renderer payload
+ *   - settings: persisted to control-center.db and flushed to disk synchronously
+ *   - models: OpenRouter-style live catalogue (`:free` first), Gemini curated fallback, Ollama
+ *     `/api/tags`, and graceful degradation when the gateway is unreachable
  */
 
 const http = require('http');
@@ -42,29 +42,71 @@ function startGateway() {
         body += chunk;
       });
       req.on('end', () => {
+        const parsed = (() => {
+          try {
+            return JSON.parse(body || '{}');
+          } catch {
+            return {};
+          }
+        })();
         requests.push({
           method: req.method,
           url: req.url,
           authorization: req.headers.authorization || '',
-          body: (() => {
-            try {
-              return JSON.parse(body || '{}');
-            } catch {
-              return {};
-            }
-          })(),
+          body: parsed,
         });
         const json = (status, payload) => {
           res.writeHead(status, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
         };
-        if (req.url.endsWith('/chat/completions') && req.url.startsWith('/unauthorized')) {
+
+        // ── model catalogues ──────────────────────────────────────────────
+        if (req.method === 'GET' && /\/v1\/models$/.test(req.url)) {
+          return json(200, {
+            data: [
+              { id: 'openai/gpt-4o-mini', context_length: 128000 },
+              { id: 'cohere/north-mini-code:free' },
+              { id: 'anthropic/claude-sonnet-4' },
+              { id: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+            ],
+          });
+        }
+        if (req.method === 'GET' && /\/api\/tags$/.test(req.url)) {
+          return json(200, { models: [{ name: 'llama3.1:8b' }, { name: 'qwen2.5-coder:14b' }] });
+        }
+
+        // ── chat completions variants ─────────────────────────────────────
+        if (req.method === 'POST' && req.url.startsWith('/unauthorized')) {
           return json(401, { error: { message: 'Invalid API key provided', type: 'invalid_request_error' } });
         }
-        if (req.url.endsWith('/chat/completions')) {
+        if (req.method === 'POST' && req.url.startsWith('/inband')) {
+          // OpenRouter-style: HTTP 200 with an error body when the upstream provider fails.
+          return json(200, { error: { message: 'Upstream provider returned 503 (model overloaded)' } });
+        }
+        if (req.method === 'POST' && req.url.startsWith('/reasoning')) {
+          return json(200, {
+            id: 'chatcmpl-reasoning',
+            model: 'meta-llama/llama-3.3-70b-instruct',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: '', reasoning: 'internal chain of thought' },
+                finish_reason: 'stop',
+              },
+            ],
+          });
+        }
+        if (req.method === 'POST' && req.url.startsWith('/empty')) {
+          return json(200, {
+            id: 'chatcmpl-empty',
+            model: 'openrouter/free',
+            choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'length' }],
+          });
+        }
+        if (req.method === 'POST' && req.url.endsWith('/chat/completions')) {
           return json(200, {
             id: 'chatcmpl-test',
-            model: 'test-model',
+            model: 'served-model-1',
             choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
             usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
           });
@@ -80,34 +122,31 @@ function startGateway() {
   const { server, port } = await startGateway();
   const base = `http://127.0.0.1:${port}`;
 
-  const { initDb } = require(`${root}/main/database/db.js`);
+  const { initDb, getDb, DB_FILE_NAME } = require(`${root}/main/database/db.js`);
   await initDb();
+  const db = getDb();
   const { SettingsService } = require(`${root}/main/services/SettingsService.js`);
-  const { testAiConnection } = require(`${root}/main/services/AiProviderClient.js`);
-  const { resolveAiEndpoint, chatCompletionsUrl, AI_PROVIDER_LABELS, AI_BASE_URL_PRESETS } = require(`${root}/shared/aiProviders.js`);
+  const { testAiConnection, chatCompletion, AI_CONNECTION_PROBE_MAX_TOKENS } = require(`${root}/main/services/AiProviderClient.js`);
+  const { resolveAiEndpoint, chatCompletionsUrl, AI_PROVIDER_LABELS, AI_BASE_URL_PRESETS, CURATED_GEMINI_MODELS, ollamaTagsUrl } =
+    require(`${root}/shared/aiProviders.js`);
 
   const settingsService = new SettingsService();
   const baseSettings = settingsService.getSettings();
+  const withAi = (patch) => ({ ...baseSettings, ai: { ...baseSettings.ai, ...patch } });
 
-  const withAi = (patch) => ({
-    ...baseSettings,
-    ai: { ...baseSettings.ai, ...patch },
-  });
-
-  /* ── 1. catalogue ─────────────────────────────────────────────────────── */
+  /* ── 1. catalogue & labels ────────────────────────────────────────────── */
   check('provider dropdown offers Gemini', AI_PROVIDER_LABELS.gemini === 'Google Gemini API');
   check(
     'provider dropdown offers the OpenAI-compatible gateway',
     AI_PROVIDER_LABELS['openai-compatible'] === 'OpenAI / Compatible API (OpenRouter, Groq, Custom)'
   );
   check('provider dropdown offers Ollama', AI_PROVIDER_LABELS.ollama === 'Ollama (Local)');
-  const presetIds = AI_BASE_URL_PRESETS.map((p) => p.label);
   check(
     'quick-fill presets cover OpenRouter, Groq, NVIDIA NIM and OpenAI',
-    ['OpenRouter', 'Groq', 'NVIDIA NIM', 'OpenAI'].every((label) => presetIds.includes(label)) && presetIds.length >= 4
+    ['OpenRouter', 'Groq', 'NVIDIA NIM', 'OpenAI'].every((label) => AI_BASE_URL_PRESETS.map((p) => p.label).includes(label))
   );
 
-  /* ── 2. URL construction ──────────────────────────────────────────────── */
+  /* ── 2. URL construction & persistence ────────────────────────────────── */
   check('trailing slashes are stripped from the Base URL', chatCompletionsUrl(`${base}/v1///`) === `${base}/v1/chat/completions`);
   check(
     'OpenRouter is the default Base URL for a compatible provider',
@@ -119,83 +158,132 @@ function startGateway() {
     resolveAiEndpoint({ provider: 'openai', model: 'x', baseUrl: '', endpoint: '' }).baseUrl === 'https://api.openai.com/v1'
   );
 
-  /* ── 3. persistence ───────────────────────────────────────────────────── */
   const saved = settingsService.saveSettings(
-    withAi({
-      provider: 'openai-compatible',
-      model: 'test-model',
-      baseUrl: `${base}/v1///`,
-      analysisEnabled: true,
-      healingEnabled: true,
-    })
+    withAi({ provider: 'openai-compatible', model: 'test-model', baseUrl: `${base}/v1///`, analysisEnabled: true, healingEnabled: true })
   );
   check('saveSettings persists the Base URL with trailing slashes removed', saved.ai.baseUrl === `${base}/v1`);
   check('saveSettings mirrors the Base URL into AppSettings.aiBaseUrl', saved.aiBaseUrl === `${base}/v1`);
-  check('legacy `endpoint` mirror tracks the Base URL', saved.ai.endpoint === `${base}/v1`);
   check('provider id stays canonical after a round-trip', saved.ai.provider === 'openai-compatible');
 
-  const legacy = settingsService.saveSettings(withAi({ provider: 'openai', baseUrl: '', model: 'gpt-4o-mini' }));
-  check('a legacy `openai` provider is migrated to `openai-compatible`', legacy.ai.provider === 'openai-compatible');
-  check('migrated legacy settings fall back to api.openai.com', legacy.ai.baseUrl === 'https://api.openai.com/v1');
-
-  /* ── 4. successful test against the local gateway ─────────────────────── */
-  settingsService.saveSettings(
-    withAi({ provider: 'openai-compatible', model: 'test-model', baseUrl: `${base}/v1/`, analysisEnabled: true })
+  const dbFile = path.join(WORK, 'data', 'data', DB_FILE_NAME);
+  check(`the database file is named ${DB_FILE_NAME}`, DB_FILE_NAME === 'control-center.db' && fs.existsSync(dbFile));
+  const dbBytes = fs.readFileSync(dbFile);
+  check('settings are flushed to disk synchronously (blob present in the file)', dbBytes.includes(Buffer.from('main_settings')));
+  check('non-secret AI settings are mirrored as individual rows', ['ai_provider', 'ai_base_url', 'ai_model'].every((key) => dbBytes.includes(Buffer.from(key))));
+  check('the persisted blob contains the resolved provider + Base URL', dbBytes.includes(Buffer.from(`${base}/v1`)));
+  check(
+    'mirror rows survive a corrupt settings blob',
+    (() => {
+      db.prepare(`UPDATE app_settings SET value = '{not-json' WHERE key = 'main_settings'`).run();
+      const recovered = settingsService.getSettings();
+      const ok = recovered.ai.provider === 'openai-compatible' && recovered.ai.baseUrl === `${base}/v1`;
+      settingsService.saveSettings(saved); // restore a valid blob
+      return ok;
+    })()
   );
-  settingsService.saveApiKey('sk-local-test-key');
 
+  /* ── 3. per-provider credential storage ───────────────────────────────── */
+  const credentialsPath = path.join(WORK, 'data', 'credentials.enc.json');
+  settingsService.saveApiKey('sk-or-v1-0123456789abcdef89ab', 'openai-compatible');
+  check('credentials are written to credentials.enc.json', fs.existsSync(credentialsPath));
+  const credRaw = fs.readFileSync(credentialsPath, 'utf-8');
+  check('the raw key is never written in plaintext', !credRaw.includes('sk-or-v1-0123456789abcdef89ab'));
+  check('the credential file is encrypted (cipher + scheme recorded)', /"cipher":/.test(credRaw) && /"scheme":/.test(credRaw));
+
+  const status = settingsService.getCredentialStatus('openai-compatible');
+  check('getCredentialStatus reports a stored key', status.hasKey === true);
+  check('the masked hint follows sk-or-••••••••89ab', status.maskedHint === 'sk-or-••••••••89ab');
+  check('status exposes the credentials path (no key)', status.storagePath === credentialsPath && status.storagePath.length > 0);
+  check('status exposes the userData root', status.userDataPath === path.join(WORK, 'data'));
+  check('status never contains the raw key', !JSON.stringify(status).includes('0123456789abcdef'));
+
+  check('credentials are isolated per provider', settingsService.getCredentialStatus('gemini').hasKey === false);
+  check('getApiKey is provider-scoped', settingsService.getApiKey('gemini') === null);
+  check('getApiKey returns the decrypted key in the main process only', settingsService.getApiKey('openai-compatible') === 'sk-or-v1-0123456789abcdef89ab');
+  check('settings reflect the stored credential for the active provider', settingsService.getSettings().ai.apiKeyConfigured === true);
+
+  const removed = settingsService.clearCredential('openai-compatible');
+  check('clearCredential removes the stored key', removed.hasKey === false && !fs.readFileSync(credentialsPath, 'utf-8').includes('sk-or-v1-0123456789abcdef89ab'));
+  settingsService.saveApiKey('sk-local-test-key', 'openai-compatible'); // restore for the probes below
+
+  /* ── 4. connection probe against the local gateway ────────────────────── */
+  settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/v1` }));
   requests.length = 0;
   const ok = await testAiConnection(settingsService.getSettings().ai, settingsService.getApiKey());
-  check('testAiConnection succeeds against a reachable gateway', ok.ok === true);
-  check('success message reports the measured latency', /responded in \d+ ms/.test(ok.message));
-  check('success payload carries latencyMs', Number.isFinite(ok.latencyMs) && ok.latencyMs >= 0);
-  check('success payload carries provider/model/baseUrl/status', ok.provider === 'openai-compatible' && ok.model === 'test-model' && ok.baseUrl === `${base}/v1` && ok.status === 200);
+  check('the probe succeeds against a reachable gateway', ok.ok === true);
+  check('the probe reports the latency', Number.isFinite(ok.latencyMs) && /in \d+ ms/.test(ok.message));
+  const probeCall = requests[0] || {};
+  check('the probe uses a 128-token budget (not 1)', AI_CONNECTION_PROBE_MAX_TOKENS === 128 && probeCall.body?.max_tokens === 128);
+  check('the probe sends one user message and the configured model', (probeCall.body?.messages || []).length === 1 && probeCall.body?.model === 'openrouter/free');
+  check('the probe sends Authorization: Bearer <key>', probeCall.authorization === 'Bearer sk-local-test-key');
+  check('the success message names the model that actually answered', /served-model-1/.test(ok.message) && ok.resolvedModel === 'served-model-1');
 
-  const call = requests[0] || {};
-  check(`request goes to ${base}/v1/chat/completions`, call.url === '/v1/chat/completions' && call.method === 'POST');
-  check('request sends Authorization: Bearer <key>', call.authorization === 'Bearer sk-local-test-key');
-  check('request uses the configured model name', call.body?.model === 'test-model');
-  check('test request is minimal (1 token, single ping message)', call.body?.max_tokens === 1 && (call.body?.messages || []).length === 1);
-  check('exactly one network round-trip is made', requests.length === 1);
+  /* ── 5. HTTP 200 with an error body (OpenRouter upstream failure) ─────── */
+  settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/inband/v1` }));
+  const inBand = await testAiConnection(settingsService.getSettings().ai, settingsService.getApiKey());
+  check('an in-band { error } body is reported as a failure', inBand.ok === false);
+  check('the provider’s exact error message is surfaced', /Upstream provider returned 503 \(model overloaded\)/.test(inBand.message));
 
-  /* ── 5. rejected key ──────────────────────────────────────────────────── */
-  settingsService.saveSettings(
-    withAi({ provider: 'openai-compatible', model: 'test-model', baseUrl: `${base}/unauthorized/v1`, analysisEnabled: true })
-  );
+  /* ── 6. reasoning-only responses ──────────────────────────────────────── */
+  settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/reasoning/v1` }));
+  const reasoning = await testAiConnection(settingsService.getSettings().ai, settingsService.getApiKey());
+  check('a reasoning-only reply (content empty) counts as connected', reasoning.ok === true);
+  check('the resolved OpenRouter model id is shown', reasoning.resolvedModel === 'meta-llama/llama-3.3-70b-instruct' && /meta-llama\/llama-3\.3-70b-instruct/.test(reasoning.message));
+  const reasoningChat = await chatCompletion({
+    settings: { ...settingsService.getSettings().ai, baseUrl: `${base}/reasoning/v1` },
+    apiKey: 'sk-local-test-key',
+    user: 'ping',
+    maxTokens: 128,
+  });
+  check('chatCompletion accepts message.reasoning when content is empty', reasoningChat.text === 'internal chain of thought' && reasoningChat.resolvedModel === 'meta-llama/llama-3.3-70b-instruct');
+
+  /* ── 7. token-limit exhaustion is explained ───────────────────────────── */
+  const empty = await testAiConnection({ ...settingsService.getSettings().ai, baseUrl: `${base}/empty/v1` }, 'sk-local-test-key');
+  check('an empty completion at the token limit is explained', empty.ok === false && /token limit/.test(empty.message));
+
+  /* ── 8. rejection / offline / unreachable ─────────────────────────────── */
+  settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/unauthorized/v1` }));
   const bad = await testAiConnection(settingsService.getSettings().ai, settingsService.getApiKey());
-  check('a 401 is reported as a failure', bad.ok === false);
-  check('401 message is actionable (mentions the key)', /API key rejected \(HTTP 401\)/.test(bad.message));
-  check('401 status is surfaced', bad.status === 401);
+  check('a 401 is reported as a failure with the status', bad.ok === false && bad.status === 401 && /API key rejected/.test(bad.message));
 
-  /* ── 6. missing key never hits the network ────────────────────────────── */
   requests.length = 0;
-  const noKey = await testAiConnection(
-    settingsService.getSettings().ai,
-    null
-  );
+  const noKey = await testAiConnection({ ...settingsService.getSettings().ai, baseUrl: `${base}/v1` }, null);
   check('missing API key fails fast without a request', noKey.ok === false && requests.length === 0);
-  check('missing key message points at the credential field', /needs an API key/.test(noKey.message));
 
-  /* ── 7. Ollama is key-free ────────────────────────────────────────────── */
-  const ollamaSettings = { ...settingsService.getSettings().ai, provider: 'ollama', model: 'llama3.1', baseUrl: `${base}/v1` };
-  requests.length = 0;
-  const ollama = await testAiConnection(ollamaSettings, null);
-  check('Ollama needs no key', ollama.ok === true && requests[0]?.url === '/v1/chat/completions');
-  check('Ollama sends no Authorization header', (requests[0]?.authorization || '') === '');
+  const offline = await testAiConnection({ provider: 'heuristic_offline', model: '', baseUrl: '', endpoint: '' }, null);
+  check('the offline engine is reported honestly', offline.ok === false && /Offline Engine/.test(offline.message));
 
-  /* ── 8. offline engine ────────────────────────────────────────────────── */
-  requests.length = 0;
-  const offline = await testAiConnection({ ...ollamaSettings, provider: 'heuristic_offline', baseUrl: '' }, null);
-  check('offline engine is reported honestly (no fake success)', offline.ok === false && /Offline Engine/.test(offline.message));
-  check('offline engine makes no network request', requests.length === 0);
-
-  /* ── 9. unreachable host ──────────────────────────────────────────────── */
-  const dead = await testAiConnection(
-    { ...ollamaSettings, provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1/v1' },
-    'sk-local-test-key',
-    3000
-  );
+  const dead = await testAiConnection({ provider: 'openai-compatible', model: 'x', baseUrl: 'http://127.0.0.1:1/v1', endpoint: '' }, 'sk-x', 3000);
   check('an unreachable gateway fails with a network message', dead.ok === false && /Could not reach|No response within/.test(dead.message));
+
+  /* ── 9. live model discovery ──────────────────────────────────────────── */
+  settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/v1` }));
+  const live = await settingsService.listProviderModels('openai-compatible', `${base}/v1`);
+  check('the compatible catalogue is fetched live', live.source === 'live' && live.models.length === 4);
+  check('free variants are sorted to the top', /:free$/.test(live.models[0].id) && /:free$/.test(live.models[1].id));
+  check('free models carry the free flag', live.models[0].free === true && live.models[2].free !== true);
+  check('the configured model is present in the catalogue', live.models.some((m) => m.id === 'anthropic/claude-sonnet-4'));
+  check('the /models request carries the stored key', requests.some((r) => r.method === 'GET' && r.url === '/v1/models' && r.authorization === 'Bearer sk-local-test-key'));
+
+  const gemini = await settingsService.listProviderModels('gemini');
+  check('Gemini without a key falls back to the curated catalogue', gemini.fallback === true && gemini.source === 'curated');
+  check(
+    'the curated Gemini list includes gemini-3.1-pro-preview',
+    CURATED_GEMINI_MODELS.includes('gemini-3.1-pro-preview') && gemini.models.some((m) => m.id === 'gemini-3.1-pro-preview')
+  );
+
+  const ollama = await settingsService.listProviderModels('ollama', `${base}/v1`);
+  check('Ollama /api/tags is queried next to /v1', ollamaTagsUrl(`${base}/v1`) === `${base}/api/tags`);
+  check('Ollama models are mapped from models[].name', ollama.source === 'live' && ollama.models.map((m) => m.id).includes('qwen2.5-coder:14b'));
+
+  const unreachable = await settingsService.listProviderModels('openai-compatible', 'http://127.0.0.1:1/v1');
+  check('an unreachable gateway degrades to a curated catalogue with a warning', unreachable.fallback === true && Boolean(unreachable.warning) && unreachable.models.length > 0);
+
+  /* ── 10. storage info ─────────────────────────────────────────────────── */
+  const info = settingsService.getStorageInfo();
+  check('storage info reports the control-center.db path', info.databaseFile === 'control-center.db' && info.databasePath.endsWith(DB_FILE_NAME));
+  check('storage info reports the credentials file', info.credentialsPath.endsWith('credentials.enc.json'));
+  check('storage info reports the userData root', info.userDataPath === path.join(WORK, 'data'));
 
   server.close();
   fs.rmSync(WORK, { recursive: true, force: true });

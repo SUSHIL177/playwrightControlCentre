@@ -264,12 +264,51 @@ export interface AiConnectionTest {
   message: string;
   latencyMs: number;
   provider: AIProviderId;
+  /** Model that was requested. */
   model: string;
+  /** Model the gateway actually served (OpenRouter/OpenAI report it in the response body). */
+  resolvedModel?: string;
   /** Endpoint actually called (empty for the offline engine). */
   baseUrl: string;
   /** HTTP status of the test request when one was made. */
   status?: number;
   testedAt: string;
+}
+
+/** Masked status of the stored API key for one provider — the raw key never crosses IPC. */
+export interface AiCredentialStatus {
+  provider: AIProviderId;
+  hasKey: boolean;
+  /** e.g. `sk-or-••••••••89ab`; empty when nothing is stored. */
+  maskedHint: string;
+  /** `<userData>/credentials.enc.json` */
+  storagePath: string;
+  /** `<userData>` — where settings + credentials live. */
+  userDataPath: string;
+  updatedAt?: string;
+  /** safeStorage (OS keychain) or the encrypted AES-256-GCM fallback. */
+  scheme?: 'safeStorage' | 'aes-256-gcm';
+}
+
+/** Live model catalogue for the hybrid model selector. */
+export interface AiModelOption {
+  id: string;
+  /** True for OpenRouter `:free` variants (sorted to the top). */
+  free?: boolean;
+  label?: string;
+  contextLength?: number;
+}
+
+export interface AiModelCatalog {
+  provider: AIProviderId;
+  baseUrl: string;
+  models: AiModelOption[];
+  /** Curated fallback was used instead of a live catalogue. */
+  fallback?: boolean;
+  /** Human-readable reason the live fetch failed (catalogue may still contain fallbacks). */
+  warning?: string;
+  fetchedAt: string;
+  source: 'live' | 'curated' | 'unavailable';
 }
 
 export interface AppSettings {

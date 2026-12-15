@@ -282,8 +282,12 @@ if (!window.pwControlCenter) {
     deleteSchedule: (id: string) => rpc('deleteSchedule', id),
     getSettings: () => rpc('getSettings'),
     saveSettings: (s: any) => rpc('saveSettings', s),
-    saveApiKey: (k: string) => rpc('saveApiKey', k),
+    saveApiKey: (k: string, provider?: string) => rpc('saveApiKey', k, provider),
     testAiConnection: () => rpc('testAiConnection'),
+    listProviderModels: (p?: string, b?: string) => rpc('listProviderModels', p, b),
+    getCredentialStatus: (p?: string) => rpc('getCredentialStatus', p),
+    clearCredential: (p?: string) => rpc('clearCredential', p),
+    getStorageInfo: () => rpc('getStorageInfo'),
   } as any;
 }
 
