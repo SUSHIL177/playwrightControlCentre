@@ -118,6 +118,12 @@ let proposalState = {
 };
 let proposalList = [];
 let aiTestCalls = 0;
+let listModelsCalls = [];
+let credentialStatusCalls = [];
+let saveApiKeyCalls = [];
+const storedKeys = { 'openai-compatible': 'sk-or-v1-0123456789abcdef89ab' };
+const maskKey = (key) => (key ? `${String(key).slice(0, 6)}${'•'.repeat(8)}${String(key).slice(-4)}` : '');
+const keyHint = (provider) => maskKey(storedKeys[provider] || '');
 
 const FAILURE = {
   id: 'fail-1',
@@ -471,7 +477,53 @@ const mock = {
       testedAt: new Date().toISOString(),
     };
   },
-  saveApiKey: async () => undefined,
+  saveApiKey: async (key, provider) => {
+    const id = provider || settings.ai.provider;
+    saveApiKeyCalls.push({ key, provider: id });
+    if (key) storedKeys[id] = key;
+    else delete storedKeys[id];
+    settings = { ...settings, ai: { ...settings.ai, apiKeyConfigured: Boolean(storedKeys[id]) } };
+    return settings;
+  },
+  getCredentialStatus: async (provider) => {
+    const id = provider || settings.ai.provider;
+    credentialStatusCalls.push(id);
+    return {
+      provider: id,
+      hasKey: Boolean(storedKeys[id]),
+      maskedHint: keyHint(id),
+      storagePath: '/fixture-data/credentials.enc.json',
+      userDataPath: '/fixture-data',
+      scheme: 'aes-256-gcm',
+    };
+  },
+  clearCredential: async (provider) => {
+    const id = provider || settings.ai.provider;
+    delete storedKeys[id];
+    return { provider: id, hasKey: false, maskedHint: '', storagePath: '/fixture-data/credentials.enc.json', userDataPath: '/fixture-data' };
+  },
+  getStorageInfo: async () => ({
+    userDataPath: '/fixture-data',
+    databasePath: '/fixture-data/data/control-center.db',
+    credentialsPath: '/fixture-data/credentials.enc.json',
+    databaseFile: 'control-center.db',
+  }),
+  listProviderModels: async (provider, baseUrl) => {
+    const id = provider || settings.ai.provider;
+    listModelsCalls.push({ provider: id, baseUrl });
+    return {
+      provider: id,
+      baseUrl: baseUrl || settings.ai.baseUrl,
+      models: [
+        { id: 'cohere/north-mini-code:free', free: true },
+        { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', free: true },
+        { id: 'openai/gpt-4o-mini' },
+        { id: 'anthropic/claude-sonnet-4' },
+      ],
+      fetchedAt: new Date().toISOString(),
+      source: 'live',
+    };
+  },
   listProjectsConfigured: undefined, // not used
 };
 window.pwControlCenter = mock;
@@ -730,6 +782,89 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
     selectEl.dispatchEvent(new window.Event('change', { bubbles: true }));
     await flush(200);
   }
+
+  // Credential status, storage info, live model catalogue and the hybrid selector
+  const credEl = window.document.querySelector('[data-testid="ai-credential-status"]');
+  check('credential status renders the masked stored key', !!credEl && /Stored: sk-or-•+89ab/.test(credEl.textContent || ''));
+  check('the raw key is never rendered', !bodyText().includes('sk-or-v1-0123456789abcdef89ab'));
+  check('credential status is fetched for the selected provider', credentialStatusCalls.includes('openai-compatible'));
+  const storageEl = window.document.querySelector('[data-testid="ai-storage-info"]');
+  check(
+    'storage info shows where settings and credentials live',
+    !!storageEl && /control-center\.db/.test(storageEl.textContent || '') && /credentials\.enc\.json/.test(storageEl.textContent || '')
+  );
+  check('storage info shows the userData path', /\/fixture-data/.test(storageEl?.textContent || ''));
+
+  const modelSelect = window.document.querySelector('[data-testid="ai-model-select"]');
+  check('the model catalogue is fetched automatically on mount', listModelsCalls.length > 0 && listModelsCalls[0].provider === 'openai-compatible');
+  check('the hybrid selector lists the fetched models', !!modelSelect && modelSelect.options.length >= 4);
+  check(
+    'free models are listed first in the selector',
+    !!modelSelect && /:free$/.test(modelSelect.options[0].value) && /:free$/.test(modelSelect.options[1].value)
+  );
+  check(
+    'the selector advertises how many models were fetched',
+    /Select from Fetched Models \(4 available\)/.test(bodyText())
+  );
+  check('the catalogue summary reports a live source', /4 models · live catalogue/.test(bodyText()));
+
+  const manualBtn = window.document.querySelector('[data-testid="ai-model-mode-manual"]');
+  check('manual model entry is offered as a toggle', !!manualBtn);
+  if (manualBtn) {
+    click(manualBtn);
+    await flush(200);
+  }
+  const manualInput = window.document.querySelector('[data-testid="ai-model-input"]');
+  check('manual mode renders a free-text model input', !!manualInput);
+  const manualDatalist = window.document.querySelector('#ai-model-options');
+  check('manual input still offers the fetched models as suggestions', !!manualDatalist && manualDatalist.options.length >= 4);
+  if (manualInput) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(manualInput, 'nvidia/nemotron-3-ultra-550b-a55b:free');
+    manualInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await flush(150);
+  }
+  check('a custom model string can be typed', /nvidia\/nemotron-3-ultra-550b-a55b:free/.test(window.document.querySelector('[data-testid="ai-model-input"]')?.value || ''));
+
+  const beforeRefresh = listModelsCalls.length;
+  const refreshBtn = window.document.querySelector('[data-testid="ai-models-refresh"]');
+  check('Refresh Models button renders', !!refreshBtn);
+  if (refreshBtn) {
+    click(refreshBtn);
+    await flush(300);
+  }
+  check('Refresh Models re-queries the catalogue', listModelsCalls.length > beforeRefresh);
+
+  // Save Settings stores a typed key without pressing "Store Credential" first
+  const keyInput = window.document.querySelector('[data-testid="ai-api-key-input"]');
+  if (keyInput) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(keyInput, 'sk-or-v1-typed-during-save-4321');
+    keyInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await flush(120);
+  }
+  const saveBtn = window.document.querySelector('[data-testid="ai-save-settings"]');
+  check('Save Settings button renders', !!saveBtn);
+  if (saveBtn) {
+    click(saveBtn);
+    await flush(400);
+  }
+  check(
+    'Save Settings also stores a freshly typed key',
+    saveApiKeyCalls.some((c) => c.key === 'sk-or-v1-typed-during-save-4321' && c.provider === 'openai-compatible')
+  );
+  const toastEl = window.document.querySelector('[data-testid="ai-settings-toast"]');
+  check('an inline success banner confirms the save', !!toastEl && /Settings saved/.test(toastEl.textContent || ''));
+  const credAfterSave = window.document.querySelector('[data-testid="ai-credential-status"]');
+  check('the credential badge refreshes with the new masked key', /Stored: .*4321/.test(credAfterSave?.textContent || ''));
+
+  const clearBtn = window.document.querySelector('[data-testid="ai-clear-credential"]');
+  check('Clear button is offered for a stored key', !!clearBtn);
+  if (clearBtn) {
+    click(clearBtn);
+    await flush(300);
+  }
+  check('clearing removes the stored credential', /No key stored for this provider/.test(bodyText()));
 
   // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
   nav('Framework Auditor'); await flush(300);

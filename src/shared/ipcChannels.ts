@@ -69,8 +69,16 @@ export const IPC = {
   SETTINGS_GET: 'settings:get',
   SETTINGS_SAVE: 'settings:save',
   SETTINGS_SAVE_API_KEY: 'settings:save-api-key',
-  /** Minimal 1-token round-trip against the configured provider (Settings → Test Connection). */
+  /** Connection probe against the configured provider (Settings → Test Connection). */
   SETTINGS_TEST_AI: 'settings:test-ai',
+  /** Live model catalogue for the hybrid model selector. */
+  SETTINGS_LIST_MODELS: 'settings:list-models',
+  /** Masked credential status for one provider (raw keys never cross IPC). */
+  SETTINGS_CREDENTIAL_STATUS: 'settings:credential-status',
+  /** Delete the stored key for one provider. */
+  SETTINGS_CLEAR_CREDENTIAL: 'settings:clear-credential',
+  /** Where settings/credentials are persisted (userData paths). */
+  SETTINGS_STORAGE_INFO: 'settings:storage-info',
   SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
 
   // Deterministic Flow & Impact Studio (zero AI)

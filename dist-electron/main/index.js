@@ -398,12 +398,17 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_SAVE, (_, settings) => {
         return settingsService.saveSettings(settings);
     });
-    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_SAVE_API_KEY, (_, key) => {
-        settingsService.saveApiKey(key);
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_SAVE_API_KEY, (_, key, provider) => {
+        // Per-provider encrypted storage (credentials.enc.json + safeStorage/DPAPI).
+        settingsService.saveApiKey(key, provider);
         return settingsService.getSettings();
     });
     // Verify the active provider (Gemini / any OpenAI-compatible Base URL / Ollama) end to end.
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_TEST_AI, () => settingsService.testAiConnection());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_LIST_MODELS, (_, provider, baseUrl) => settingsService.listProviderModels(provider, baseUrl));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_CREDENTIAL_STATUS, (_, provider) => settingsService.getCredentialStatus(provider));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_CLEAR_CREDENTIAL, (_, provider) => settingsService.clearCredential(provider));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_STORAGE_INFO, () => settingsService.getStorageInfo());
 }
 electron_1.app.whenReady().then(async () => {
     await (0, db_1.initDb)();

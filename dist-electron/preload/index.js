@@ -114,7 +114,11 @@ const controlCenterAPI = {
     deleteSchedule: (id) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SCHEDULER_DELETE, id),
     getSettings: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_GET),
     saveSettings: (settings) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_SAVE, settings),
-    saveApiKey: (key) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_SAVE_API_KEY, key),
+    saveApiKey: (key, provider) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_SAVE_API_KEY, key, provider),
     testAiConnection: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_TEST_AI),
+    listProviderModels: (provider, baseUrl) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_LIST_MODELS, provider, baseUrl),
+    getCredentialStatus: (provider) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_CREDENTIAL_STATUS, provider),
+    clearCredential: (provider) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_CLEAR_CREDENTIAL, provider),
+    getStorageInfo: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_STORAGE_INFO),
 };
 electron_1.contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

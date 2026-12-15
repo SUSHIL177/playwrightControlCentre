@@ -1,13 +1,21 @@
 import {
   AIProviderSettings,
   AiConnectionTest,
+  AiModelCatalog,
+  AiModelOption,
 } from '../../shared/types';
 import {
   AI_PROVIDER_LABELS,
+  CURATED_COMPATIBLE_MODELS,
+  CURATED_GEMINI_MODELS,
   aiProviderNeedsApiKey,
+  canonicalAiProvider,
   chatCompletionsUrl,
   geminiGenerateUrl,
+  geminiModelsUrl,
+  modelsUrl,
   normalizeBaseUrl,
+  ollamaTagsUrl,
   resolveAiEndpoint,
 } from '../../shared/aiProviders';
 
@@ -34,10 +42,15 @@ export interface ChatCompletionRequest {
 export interface ChatCompletionResult {
   text: string;
   provider: string;
+  /** Model requested by PACC. */
   model: string;
+  /** Model the gateway actually answered with (OpenRouter routes to upstream providers). */
+  resolvedModel?: string;
   baseUrl: string;
   status: number;
   latencyMs: number;
+  /** Why the message is empty, when the provider returned 200 with no text. */
+  finishReason?: string;
 }
 
 export class AiProviderError extends Error {
@@ -181,10 +194,34 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
       endpoint.provider
     );
   }
-  const text = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? '';
-  if (!text) {
+  // OpenRouter (and several OpenAI-compatible gateways) can answer HTTP 200 while failing
+  // upstream — the real reason only exists inside the body. Surface it verbatim.
+  const inBandError = data?.error?.message || data?.error?.type || data?.message;
+  if (inBandError && !data?.choices?.length) {
     throw new AiProviderError(
-      `${normalizeBaseUrl(endpoint.baseUrl)} responded but returned no message content.`,
+      `${normalizeBaseUrl(endpoint.baseUrl)} returned HTTP ${resp.status} with an error body: ${shorten(String(inBandError), 400)}`,
+      resp.status,
+      endpoint.provider
+    );
+  }
+
+  const choice = data?.choices?.[0];
+  const message = choice?.message ?? {};
+  // Reasoning models routed through OpenRouter may put the whole completion in `reasoning`
+  // (or `reasoning_content`) and leave `content` empty — accept every variant.
+  const text = String(
+    message?.content || message?.reasoning || message?.reasoning_content || choice?.text || ''
+  ).trim();
+  const resolvedModel = typeof data?.model === 'string' && data.model ? data.model : endpoint.model;
+  const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : undefined;
+
+  if (!text) {
+    const detail =
+      finishReason === 'length'
+        ? 'the provider stopped at the token limit before emitting any text (reasoning models need a larger budget)'
+        : 'the response contained no content, reasoning or text field';
+    throw new AiProviderError(
+      `${normalizeBaseUrl(endpoint.baseUrl)} answered HTTP ${resp.status} for ${resolvedModel} but ${detail}.`,
       resp.status,
       endpoint.provider
     );
@@ -192,19 +229,25 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
   return {
     text,
     provider: endpoint.provider,
-    model: endpoint.model,
+    model: resolvedModel,
+    resolvedModel,
     baseUrl: normalizeBaseUrl(endpoint.baseUrl),
     status: resp.status,
     latencyMs: Date.now() - startedAt,
+    ...(finishReason ? { finishReason } : {}),
   };
 }
 
 export const AI_CONNECTION_TIMEOUT_MS = 20_000;
 
 /**
- * Minimal 1-token round-trip used by the Settings → "Test Connection" button.
- * Never throws: always resolves to a `{ ok, message, latencyMs }` verdict.
+ * Connection probe used by Settings → "Test Connection".
+ *
+ * The budget is 128 tokens (not 1): OpenRouter's router — and any reasoning model it picks —
+ * spends tokens on internal thinking first, so a 1-token budget returns HTTP 200 with an
+ * empty completion. Never throws: always resolves to an `AiConnectionTest` verdict.
  */
+export const AI_CONNECTION_PROBE_MAX_TOKENS = 128;
 export async function testAiConnection(
   settings: AIProviderSettings | null | undefined,
   apiKey: string | null,
@@ -244,17 +287,22 @@ export async function testAiConnection(
       settings,
       apiKey,
       user: 'ping',
-      maxTokens: 1,
+      maxTokens: AI_CONNECTION_PROBE_MAX_TOKENS,
       temperature: 0,
       signal: AbortSignal.timeout(timeoutMs),
     });
     const latencyMs = Date.now() - startedAt;
+    // Prefer the model the gateway reports (OpenRouter rewrites `openrouter/free` to the
+    // upstream model that actually answered, e.g. `meta-llama/llama-3.3-70b-instruct`).
+    const answeredBy = result.resolvedModel || result.model || endpoint.model;
+    const routed = answeredBy !== endpoint.model ? ` (requested ${endpoint.model})` : '';
     return {
       ok: true,
-      message: `Connected to ${normalizeBaseUrl(result.baseUrl)} · ${result.model} responded in ${latencyMs} ms (HTTP ${result.status}).`,
+      message: `Connected to ${normalizeBaseUrl(result.baseUrl)} · answered by ${answeredBy}${routed} in ${latencyMs} ms (HTTP ${result.status}).`,
       latencyMs,
       provider: endpoint.provider,
       model: endpoint.model,
+      resolvedModel: answeredBy,
       baseUrl: normalizeBaseUrl(result.baseUrl),
       status: result.status,
       testedAt,
@@ -287,5 +335,161 @@ export async function testAiConnection(
       ...(status ? { status } : {}),
       testedAt,
     };
+  }
+}
+
+/* ── live model discovery ─────────────────────────────────────────────────── */
+
+export const MODEL_CATALOGUE_TIMEOUT_MS = 12_000;
+
+const isFreeModel = (id: string): boolean => /:free$/i.test(id);
+
+/**
+ * Fetch the live model catalogue for a provider.
+ *
+ * - `openai-compatible`: `GET ${base}/models` (OpenRouter serves this publicly; a stored key is
+ *   sent when available). OpenRouter `:free` variants are sorted to the top.
+ * - `gemini`: `GET /v1beta/models?key=…`, keeping only models that support `generateContent`;
+ *   the curated list (incl. `gemini-3.1-pro-preview`) is used when no key is stored yet.
+ * - `ollama`: `GET <origin>/api/tags` → `models[].name`.
+ *
+ * Never throws — the UI always receives a catalogue plus an optional warning so the manual
+ * model entry stays usable when discovery fails.
+ */
+export async function listProviderModels(
+  providerOrSettings: AIProviderSettings | string | null | undefined,
+  baseUrlOverride?: string,
+  apiKey?: string | null,
+  timeoutMs = MODEL_CATALOGUE_TIMEOUT_MS
+): Promise<AiModelCatalog> {
+  const settings: AIProviderSettings | null =
+    typeof providerOrSettings === 'string' || providerOrSettings == null
+      ? ({
+          provider: canonicalAiProvider(typeof providerOrSettings === 'string' ? providerOrSettings : undefined),
+          model: '',
+          baseUrl: baseUrlOverride || '',
+          endpoint: baseUrlOverride || '',
+          apiKeyConfigured: false,
+          analysisEnabled: true,
+          healingEnabled: true,
+        } as AIProviderSettings)
+      : { ...providerOrSettings, ...(baseUrlOverride ? { baseUrl: baseUrlOverride, endpoint: baseUrlOverride } : {}) };
+
+  const endpoint = resolveAiEndpoint(settings);
+  const fetchedAt = new Date().toISOString();
+  const base = {
+    provider: endpoint.provider,
+    baseUrl: normalizeBaseUrl(endpoint.baseUrl),
+    fetchedAt,
+  };
+
+  const curated = (warning: string): AiModelCatalog => {
+    if (endpoint.provider === 'gemini') {
+      return {
+        ...base,
+        models: CURATED_GEMINI_MODELS.map((id) => ({ id, label: id })),
+        fallback: true,
+        warning,
+        source: 'curated',
+      };
+    }
+    if (endpoint.provider === 'openai-compatible') {
+      return {
+        ...base,
+        models: CURATED_COMPATIBLE_MODELS.map((id) => ({ id, label: id, free: isFreeModel(id) })),
+        fallback: true,
+        warning,
+        source: 'curated',
+      };
+    }
+    return { ...base, models: [], warning, source: 'unavailable' };
+  };
+
+  if (!endpoint.networkProvider) {
+    return { ...base, models: [], warning: 'The Deterministic Offline Engine has no model catalogue.', source: 'unavailable' };
+  }
+
+  try {
+    if (endpoint.provider === 'ollama') {
+      const resp = await fetch(ollamaTagsUrl(endpoint.baseUrl), { signal: AbortSignal.timeout(timeoutMs) });
+      const body = await readBody(resp);
+      if (!resp.ok) return curated(`Ollama /api/tags returned HTTP ${resp.status}: ${providerErrorMessage(body)}`);
+      const data = JSON.parse(body);
+      const models: AiModelOption[] = (data?.models || [])
+        .map((m: any) => String(m?.name || m?.model || '').trim())
+        .filter(Boolean)
+        .map((id: string) => ({ id, label: id }));
+      if (!models.length) return curated('Ollama is reachable but has no models pulled yet (`ollama pull <model>`).');
+      return { ...base, models, source: 'live' };
+    }
+
+    if (endpoint.provider === 'gemini') {
+      if (!apiKey) {
+        return curated('No Gemini API key stored yet — showing the curated Gemini catalogue.');
+      }
+      const resp = await fetch(geminiModelsUrl(apiKey), { signal: AbortSignal.timeout(timeoutMs) });
+      const body = await readBody(resp);
+      if (!resp.ok) {
+        return curated(`Gemini model catalogue returned HTTP ${resp.status}: ${providerErrorMessage(body)}`);
+      }
+      const data = JSON.parse(body);
+      const models: AiModelOption[] = (data?.models || [])
+        .filter((m: any) => !m?.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map((m: any) => String(m?.name || '').replace(/^models\//, ''))
+        .filter(Boolean)
+        .map((id: string) => ({ id, label: id }));
+      if (!models.length) return curated('Gemini returned an empty model catalogue.');
+      return { ...base, models, source: 'live' };
+    }
+
+    // OpenAI-compatible gateways (OpenRouter / Groq / NVIDIA NIM / Mistral / GitHub Models / custom).
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const resp = await fetch(modelsUrl(endpoint.baseUrl), { headers, signal: AbortSignal.timeout(timeoutMs) });
+    const body = await readBody(resp);
+    if (!resp.ok) {
+      return curated(`Model catalogue returned HTTP ${resp.status}: ${providerErrorMessage(body)}`);
+    }
+    let data: any = null;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return curated('The gateway did not return JSON for /models — check the Base URL.');
+    }
+    const inBandError = data?.error?.message;
+    if (inBandError) return curated(`Gateway error: ${shorten(String(inBandError), 240)}`);
+
+    const raw: any[] = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+    const models: AiModelOption[] = raw
+      .map((m: any) => {
+        const id = String(typeof m === 'string' ? m : m?.id || m?.name || '').trim();
+        if (!id) return null;
+        const option: AiModelOption = { id, label: id, free: isFreeModel(id) };
+        const context = Number(m?.context_length ?? m?.context_window ?? m?.top_provider?.context_length);
+        if (Number.isFinite(context) && context > 0) option.contextLength = context;
+        return option;
+      })
+      .filter((m): m is AiModelOption => Boolean(m));
+
+    if (!models.length) return curated('The gateway returned an empty model list.');
+    // OpenRouter (and any gateway that exposes `:free` variants): free models first so
+    // `openrouter/free` / `…:free` are one click away, then alphabetical.
+    const hasFreeVariants = models.some((model) => model.free);
+    const isOpenRouter = /openrouter\.ai/i.test(endpoint.baseUrl);
+    if (isOpenRouter || hasFreeVariants) {
+      models.sort((a, b) => {
+        if (Boolean(a.free) !== Boolean(b.free)) return a.free ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+    } else {
+      models.sort((a, b) => a.id.localeCompare(b.id));
+    }
+    return { ...base, models, source: 'live' };
+  } catch (err: any) {
+    const raw = err?.message || String(err);
+    const reason = /abort|timeout/i.test(raw)
+      ? `No response within ${Math.round(timeoutMs / 1000)} s from ${normalizeBaseUrl(endpoint.baseUrl) || endpoint.provider}.`
+      : `Could not reach ${normalizeBaseUrl(endpoint.baseUrl) || endpoint.provider} — ${shorten(raw, 200)}`;
+    return curated(reason);
   }
 }

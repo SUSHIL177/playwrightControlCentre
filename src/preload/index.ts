@@ -3,6 +3,8 @@ import { IPC } from '../shared/ipcChannels';
 import {
   AppSettings,
   AiConnectionTest,
+  AiCredentialStatus,
+  AiModelCatalog,
   ApplyAllAuditFixesResult,
   ApplyAuditFixRequest,
   ApplyAuditFixResult,
@@ -186,8 +188,17 @@ const controlCenterAPI = {
 
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_GET),
   saveSettings: (settings: AppSettings): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_SAVE, settings),
-  saveApiKey: (key: string): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_SAVE_API_KEY, key),
+  saveApiKey: (key: string, provider?: string): Promise<AppSettings> =>
+    ipcRenderer.invoke(IPC.SETTINGS_SAVE_API_KEY, key, provider),
   testAiConnection: (): Promise<AiConnectionTest> => ipcRenderer.invoke(IPC.SETTINGS_TEST_AI),
+  listProviderModels: (provider?: string, baseUrl?: string): Promise<AiModelCatalog> =>
+    ipcRenderer.invoke(IPC.SETTINGS_LIST_MODELS, provider, baseUrl),
+  getCredentialStatus: (provider?: string): Promise<AiCredentialStatus> =>
+    ipcRenderer.invoke(IPC.SETTINGS_CREDENTIAL_STATUS, provider),
+  clearCredential: (provider?: string): Promise<AiCredentialStatus> =>
+    ipcRenderer.invoke(IPC.SETTINGS_CLEAR_CREDENTIAL, provider),
+  getStorageInfo: (): Promise<{ userDataPath: string; databasePath: string; credentialsPath: string; databaseFile: string }> =>
+    ipcRenderer.invoke(IPC.SETTINGS_STORAGE_INFO),
 };
 
 contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

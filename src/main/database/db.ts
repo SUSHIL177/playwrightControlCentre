@@ -102,12 +102,45 @@ async function openDatabase(filePath: string, migrate = true): Promise<Persisten
   return db;
 }
 
-/** Desktop / single-tenant bootstrap — unchanged behavior (data stays in the app's userData dir). */
+/** Canonical database file name (inside `<userData>/data/`). */
+export const DB_FILE_NAME = 'control-center.db';
+/** Pre-1.16 installs used this name — migrated once, then kept untouched as a backup. */
+export const LEGACY_DB_FILE_NAME = 'playwright_control_center.sqlite';
+
+/**
+ * Desktop / single-tenant bootstrap. Settings, credentials metadata and all run history live in
+ * `<userData>/data/control-center.db`; an existing legacy database is copied over once so
+ * upgrades never lose data.
+ */
 export async function initDb(): Promise<PersistentSqliteDB> {
   if (dbInstance) return dbInstance;
-  const dbPath = path.join(defaultDataRoot(), 'data', 'playwright_control_center.sqlite');
+  const dataDir = path.join(defaultDataRoot(), 'data');
+  const dbPath = path.join(dataDir, DB_FILE_NAME);
+  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
+  if (!fs.existsSync(dbPath) && fs.existsSync(legacyPath)) {
+    try {
+      ensureDirSync(dataDir);
+      fs.copyFileSync(legacyPath, dbPath);
+    } catch (err) {
+      console.error('[SQLite Migration] Could not copy the legacy database:', err);
+    }
+  }
   dbInstance = await openDatabase(dbPath);
   return dbInstance;
+}
+
+/** Force the open database to disk synchronously (used after settings/credential writes). */
+export function flushDb(): void {
+  try {
+    dbInstance?.flush();
+  } catch (err) {
+    console.error('[SQLite Flush Error]:', err);
+  }
+}
+
+/** Absolute path of the desktop database file (shown in Settings → storage info). */
+export function desktopDbPath(): string {
+  return path.join(defaultDataRoot(), 'data', DB_FILE_NAME);
 }
 
 /**
@@ -118,7 +151,17 @@ export async function initDb(): Promise<PersistentSqliteDB> {
 export async function openUserDatabase(tenantRoot: string, userId: string): Promise<PersistentSqliteDB> {
   const cached = userDatabases.get(userId);
   if (cached) return cached;
-  const dbPath = path.join(tenantRoot, 'data', 'playwright_control_center.sqlite');
+  const dataDir = path.join(tenantRoot, 'data');
+  const dbPath = path.join(dataDir, DB_FILE_NAME);
+  const legacyPath = path.join(dataDir, LEGACY_DB_FILE_NAME);
+  if (!fs.existsSync(dbPath) && fs.existsSync(legacyPath)) {
+    try {
+      ensureDirSync(dataDir);
+      fs.copyFileSync(legacyPath, dbPath);
+    } catch (err) {
+      console.error('[SQLite Migration] Could not copy the legacy tenant database:', err);
+    }
+  }
   const db = await openDatabase(dbPath);
   userDatabases.set(userId, db);
   return db;

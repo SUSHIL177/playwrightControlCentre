@@ -1,13 +1,34 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CalendarPlus, CheckCircle2, KeyRound, Loader2, PlugZap, Save, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarPlus,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  PlugZap,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   AIProviderId,
   AiConnectionTest,
+  AiCredentialStatus,
+  AiModelCatalog,
   AppSettings,
   FlakyTestMetric,
   ProjectConfig,
   ScheduleConfig,
 } from '@shared/types';
+
+/** Shape returned by `getStorageInfo()` — where settings and credentials live. */
+interface StorageInfo {
+  userDataPath: string;
+  databasePath: string;
+  credentialsPath: string;
+  databaseFile: string;
+}
 import { formatMinutes } from '@shared/format';
 import {
   AI_BASE_URL_PRESETS,
@@ -272,22 +293,99 @@ export const SchedulerPage: React.FC<{ project: ProjectConfig | null; refreshKey
 export const SettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [savedNotice, setSavedNotice] = useState(false);
-  const [testResult, setTestResult] = useState<AiConnectionTest | null>(null);
-  const [testing, setTesting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const [credential, setCredential] = useState<AiCredentialStatus | null>(null);
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [clearingCredential, setClearingCredential] = useState(false);
+
+  const [catalog, setCatalog] = useState<AiModelCatalog | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelMode, setModelMode] = useState<'select' | 'manual'>('select');
+
+  const [testResult, setTestResult] = useState<AiConnectionTest | null>(null);
+  const [testing, setTesting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const provider = settings?.ai.provider ?? 'heuristic_offline';
+  const providerId = provider as AIProviderId;
+
+  /* ── initial load: settings, credential status, storage paths ─────────── */
   useEffect(() => {
+    let cancelled = false;
     window.pwControlCenter
       .getSettings()
-      .then(setSettings)
+      .then((loaded) => {
+        if (cancelled) return;
+        setSettings(loaded);
+        // Reflect whether a credential is already saved for this provider.
+        window.pwControlCenter.getCredentialStatus(loaded.ai.provider).then((status) => {
+          if (!cancelled) setCredential(status);
+        }).catch(() => undefined);
+      })
       .catch((err) => {
         console.error('[ControlCenter] Failed to load settings:', err);
         setLoadError(err?.message || 'Failed to load settings.');
       });
+    window.pwControlCenter
+      .getStorageInfo()
+      .then((info) => !cancelled && setStorage(info))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  /* ── toast auto-dismiss ───────────────────────────────────────────────── */
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const refreshCredential = async (targetProvider?: string) => {
+    const id = targetProvider ?? settings?.ai.provider;
+    try {
+      const status = await window.pwControlCenter.getCredentialStatus(id);
+      setCredential(status);
+      return status;
+    } catch {
+      return null;
+    }
+  };
+
+  const refreshModels = async (targetProvider?: string, targetBaseUrl?: string) => {
+    const id = targetProvider ?? settings?.ai.provider;
+    if (!id) return;
+    setModelsLoading(true);
+    try {
+      const next = await window.pwControlCenter.listProviderModels(id, targetBaseUrl ?? settings?.ai.baseUrl);
+      setCatalog(next);
+      // Nothing fetched but a model is configured → keep the free-text editor honest.
+      if (!next.models.length) setModelMode('manual');
+    } catch (err: any) {
+      setCatalog(null);
+      setModelMode('manual');
+      setActionError(err?.message || 'Could not load the model catalogue.');
+    } finally {
+      setModelsLoading(false);
+    }
+  };
+
+  /* ── auto-fetch the catalogue on provider / Base URL change ───────────── */
+  useEffect(() => {
+    if (!settings) return;
+    if (settings.ai.provider === 'heuristic_offline') {
+      setCatalog(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void refreshModels(settings.ai.provider, settings.ai.baseUrl);
+    }, 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings?.ai.provider, settings?.ai.baseUrl]);
 
   if (loadError) {
     return <div className="p-6 text-rose-300 text-xs">Unable to load settings: {loadError}</div>;
@@ -297,14 +395,11 @@ export const SettingsPage: React.FC = () => {
 
   const patchAi = (patch: Partial<AppSettings['ai']>) => {
     setSettings((prev) => (prev ? { ...prev, ai: { ...prev.ai, ...patch } } : prev));
-    setSavedNotice(false);
   };
 
-  const selectProvider = (provider: AIProviderId) => {
+  const selectProvider = (nextProvider: AIProviderId) => {
     setSettings((prev) => {
       if (!prev) return prev;
-      // Switching provider pre-fills that provider's canonical Base URL instead of leaving a
-      // stale gateway (e.g. an OpenRouter URL) behind for Ollama.
       const currentBase = normalizeBaseUrl(prev.ai.baseUrl);
       // Known gateway URLs (built-in defaults + presets) are swapped for the new provider's
       // default; a user-typed custom endpoint is always preserved.
@@ -314,24 +409,42 @@ export const SettingsPage: React.FC = () => {
           .filter(Boolean)
       );
       const looksLikeDefault = !currentBase || knownUrls.has(currentBase);
-      const nextBase = looksLikeDefault ? DEFAULT_AI_BASE_URLS[provider] : currentBase;
+      const nextBase = looksLikeDefault ? DEFAULT_AI_BASE_URLS[nextProvider] : currentBase;
+      // `openrouter/free` models are gateway-specific: don't carry them across providers.
+      const keepModel = prev.ai.model && !Object.values(DEFAULT_AI_MODELS).includes(prev.ai.model.trim());
       const nextModel =
-        !prev.ai.model || Object.values(DEFAULT_AI_MODELS).includes(prev.ai.model.trim())
-          ? DEFAULT_AI_MODELS[provider]
-          : prev.ai.model;
+        nextProvider === prev.ai.provider
+          ? prev.ai.model
+          : keepModel && nextProvider === 'openai-compatible'
+            ? prev.ai.model
+            : DEFAULT_AI_MODELS[nextProvider];
       return {
         ...prev,
-        ai: { ...prev.ai, provider, baseUrl: nextBase, model: nextModel },
+        ai: { ...prev.ai, provider: nextProvider, baseUrl: nextBase, model: nextModel },
       };
     });
-    setSavedNotice(false);
     setTestResult(null);
+    setToast(null);
+    setModelMode('select');
+    void refreshCredential(nextProvider);
   };
 
-  const persist = async (): Promise<AppSettings | null> => {
+  const persistSettings = async (): Promise<AppSettings | null> => {
+    // Typing a key and pressing "Save Settings" straight away must save it too.
+    let storedKey = false;
+    if (apiKeyInput.trim()) {
+      await window.pwControlCenter.saveApiKey(apiKeyInput.trim(), settings.ai.provider);
+      storedKey = true;
+      setApiKeyInput('');
+    }
     const updated = await window.pwControlCenter.saveSettings(settings);
     setSettings(updated);
-    setSavedNotice(true);
+    await refreshCredential(updated.ai.provider);
+    setToast(
+      storedKey
+        ? 'Settings saved · API key encrypted and stored for this provider.'
+        : 'Settings saved to control-center.db.'
+    );
     return updated;
   };
 
@@ -340,14 +453,7 @@ export const SettingsPage: React.FC = () => {
     setTestResult(null);
     setActionError(null);
     try {
-      // Test exactly what the user sees: store a freshly typed key, then save the form so the
-      // backend probes the same provider/model/Base URL that is on screen.
-      if (apiKeyInput.trim()) {
-        const updated = await window.pwControlCenter.saveApiKey(apiKeyInput);
-        setSettings((prev) => (prev ? { ...prev, ai: { ...prev.ai, apiKeyConfigured: updated.ai.apiKeyConfigured } } : prev));
-        setApiKeyInput('');
-      }
-      await window.pwControlCenter.saveSettings(settings);
+      await persistSettings();
       const result = await window.pwControlCenter.testAiConnection();
       setTestResult(result);
     } catch (err: any) {
@@ -357,19 +463,48 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const isOpenAiDialect = settings.ai.provider === 'openai-compatible' || settings.ai.provider === 'ollama';
+  const handleClearCredential = async () => {
+    setClearingCredential(true);
+    setActionError(null);
+    try {
+      const status = await window.pwControlCenter.clearCredential(settings.ai.provider);
+      setCredential(status);
+      setToast('Stored API key deleted for this provider.');
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not remove the stored key.');
+    } finally {
+      setClearingCredential(false);
+    }
+  };
+
+  const isDialectProvider = settings.ai.provider === 'openai-compatible' || settings.ai.provider === 'ollama';
   const isOffline = settings.ai.provider === 'heuristic_offline';
+  const fetchedModels = catalog?.models ?? [];
+  const modelOptions = fetchedModels.some((m) => m.id === settings.ai.model)
+    ? fetchedModels
+    : settings.ai.model
+      ? [{ id: settings.ai.model, label: `${settings.ai.model} (current)` }, ...fetchedModels]
+      : fetchedModels;
 
   return (
     <div className="p-6 space-y-6 max-w-3xl">
       <h1 className="text-xl font-bold text-white">Application &amp; AI Provider Settings</h1>
 
+      {toast && (
+        <div
+          data-testid="ai-settings-toast"
+          className="px-4 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-xs flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4" /> {toast}
+        </div>
+      )}
+
       <div className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4 text-xs">
         <h2 className="text-sm font-semibold text-sky-400">AI Failure Intelligence &amp; Self-Healing Provider</h2>
         <p className="text-slate-400">
-          Credentials are encrypted using Windows DPAPI via Electron safeStorage. Core test execution and reporting work offline
-          without an API key. Any OpenAI-compatible gateway (OpenRouter, Groq, NVIDIA NIM, Mistral, GitHub Models, a self-hosted
-          LiteLLM/vLLM proxy) works — just set its Base URL.
+          Any OpenAI-compatible gateway works (OpenRouter, Groq, NVIDIA NIM, Mistral, GitHub Models, a self-hosted
+          LiteLLM/vLLM proxy). Keys are encrypted with the OS keychain via Electron <code className="font-mono">safeStorage</code>{' '}
+          and never leave the main process — only a masked hint is shown here.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -389,19 +524,96 @@ export const SettingsPage: React.FC = () => {
             </select>
           </div>
 
-          <div>
-            <label className="block text-slate-400 mb-1">Model Name</label>
-            <input
-              value={settings.ai.model}
-              onChange={(e) => patchAi({ model: e.target.value })}
-              placeholder={DEFAULT_AI_MODELS[settings.ai.provider]}
-              data-testid="ai-model-input"
-              className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white font-mono"
-            />
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-slate-400">Model</label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setModelMode('select')}
+                  disabled={!modelOptions.length}
+                  data-testid="ai-model-mode-select"
+                  title="Pick from the fetched catalogue"
+                  className={`px-2 py-0.5 rounded border text-[10px] font-semibold disabled:opacity-40 ${
+                    modelMode === 'select'
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                      : 'border-pw-border bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  Select from Fetched Models ({fetchedModels.length} available)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModelMode('manual')}
+                  data-testid="ai-model-mode-manual"
+                  title="Type any model id"
+                  className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                    modelMode === 'manual'
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                      : 'border-pw-border bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  Enter Model Manually
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void refreshModels()}
+                  disabled={modelsLoading || isOffline}
+                  data-testid="ai-models-refresh"
+                  title="Re-fetch the provider's model catalogue"
+                  className="p-1 rounded border border-pw-border bg-slate-800 text-slate-300 hover:text-white disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${modelsLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {modelMode === 'select' && modelOptions.length > 0 ? (
+              <select
+                value={settings.ai.model}
+                onChange={(e) => patchAi({ model: e.target.value })}
+                data-testid="ai-model-select"
+                className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white font-mono"
+              >
+                {modelOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.id}
+                    {option.free ? ' · free' : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <>
+                <input
+                  value={settings.ai.model}
+                  onChange={(e) => patchAi({ model: e.target.value })}
+                  placeholder={DEFAULT_AI_MODELS[settings.ai.provider]}
+                  list="ai-model-options"
+                  spellCheck={false}
+                  data-testid="ai-model-input"
+                  className="w-full bg-pw-navy border border-pw-border rounded px-3 py-2 text-white font-mono"
+                />
+                <datalist id="ai-model-options">
+                  {modelOptions.map((option) => (
+                    <option key={option.id} value={option.id} />
+                  ))}
+                </datalist>
+              </>
+            )}
+
+            <p data-testid="ai-model-summary" className="text-[10px] text-slate-500">
+              {modelsLoading
+                ? 'Fetching model catalogue…'
+                : catalog
+                  ? `${catalog.models.length} model${catalog.models.length === 1 ? '' : 's'} · ${
+                      catalog.source === 'live' ? 'live catalogue' : catalog.source === 'curated' ? 'curated fallback' : 'unavailable'
+                    }${catalog.warning ? ` — ${catalog.warning}` : ''}`
+                  : 'Model catalogue not loaded.'}
+            </p>
           </div>
         </div>
 
-        {isOpenAiDialect && (
+        {isDialectProvider && (
           <div className="space-y-2" data-testid="ai-base-url-block">
             <label className="block text-slate-400">Base URL</label>
             <input
@@ -417,7 +629,12 @@ export const SettingsPage: React.FC = () => {
               <code className="font-mono text-slate-300">
                 {(normalizeBaseUrl(settings.ai.baseUrl) || DEFAULT_AI_BASE_URLS[settings.ai.provider]) + '/chat/completions'}
               </code>{' '}
-              with <code className="font-mono text-slate-300">Authorization: Bearer …</code>. Trailing slashes are removed on save.
+              with <code className="font-mono text-slate-300">Authorization: Bearer …</code>; models are discovered from{' '}
+              <code className="font-mono text-slate-300">
+                {(normalizeBaseUrl(settings.ai.baseUrl) || DEFAULT_AI_BASE_URLS[settings.ai.provider]).replace(/\/v1$/i, '') +
+                  (settings.ai.provider === 'ollama' ? '/api/tags' : '/models')}
+              </code>
+              .
             </p>
 
             {settings.ai.provider === 'openai-compatible' && (
@@ -432,6 +649,7 @@ export const SettingsPage: React.FC = () => {
                       onClick={() => {
                         patchAi({ baseUrl: preset.baseUrl });
                         setTestResult(null);
+                        setCatalog(null);
                       }}
                       title={`${preset.hint} e.g. model “${preset.exampleModel}”`}
                       data-testid={`ai-preset-${preset.id}`}
@@ -450,37 +668,85 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
 
-        <div className="flex gap-2">
-          <div className="relative flex-1">
-            <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="password"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder={settings.ai.apiKeyConfigured ? '•••••••••••••••• (Key stored securely)' : 'Enter API Key'}
-              data-testid="ai-api-key-input"
-              className="w-full bg-pw-navy border border-pw-border rounded pl-8 pr-3 py-2 text-white"
-            />
+        {/* ── credential ── */}
+        <div className="space-y-2">
+          <label className="block text-slate-400">
+            API Key {isOffline ? '(not used by the offline engine)' : ''}
+          </label>
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder={credential?.hasKey ? `Stored: ${credential.maskedHint}` : 'Paste the provider API key'}
+                data-testid="ai-api-key-input"
+                className="w-full bg-pw-navy border border-pw-border rounded pl-8 pr-3 py-2 text-white"
+              />
+            </div>
+            <button
+              onClick={async () => {
+                if (!apiKeyInput.trim()) {
+                  setToast('Nothing to store — paste a key first.');
+                  return;
+                }
+                setActionError(null);
+                await window.pwControlCenter.saveApiKey(apiKeyInput.trim(), settings.ai.provider);
+                setApiKeyInput('');
+                const status = await refreshCredential();
+                setToast(
+                  status?.hasKey
+                    ? `Credential encrypted & stored (${status.maskedHint})${status.scheme === 'safeStorage' ? ' · OS keychain' : ' · encrypted fallback'}.`
+                    : 'Credential stored.'
+                );
+              }}
+              data-testid="ai-store-credential"
+              className="px-4 py-2 rounded bg-slate-700 hover:bg-slate-600 text-white font-semibold"
+            >
+              Store Credential
+            </button>
+            {credential?.hasKey && (
+              <button
+                onClick={handleClearCredential}
+                disabled={clearingCredential}
+                data-testid="ai-clear-credential"
+                title="Delete the stored key for this provider"
+                className="px-3 py-2 rounded bg-rose-600/80 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5"
+              >
+                {clearingCredential ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Clear
+              </button>
+            )}
           </div>
-          <button
-            onClick={async () => {
-              const updated = await window.pwControlCenter.saveApiKey(apiKeyInput);
-              setSettings(updated);
-              setApiKeyInput('');
-              setSavedNotice(true);
-            }}
-            className="px-4 py-2 rounded bg-slate-700 hover:bg-slate-600 text-white font-semibold"
-          >
-            Store Credential
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid="ai-credential-status">
+            {credential?.hasKey ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-mono">
+                <ShieldCheck className="w-3 h-3" /> Stored: {credential.maskedHint}
+              </span>
+            ) : (
+              <span className="text-slate-500">No key stored for this provider.</span>
+            )}
+            {credential?.scheme && (
+              <span className="text-slate-500">
+                {credential.scheme === 'safeStorage' ? 'encrypted with the OS keychain (safeStorage)' : 'encrypted with the AES-256-GCM fallback'}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={async () => {
               setActionError(null);
-              await persist();
+              try {
+                await persistSettings();
+              } catch (err: any) {
+                setActionError(err?.message || 'Saving settings failed.');
+              }
             }}
+            data-testid="ai-save-settings"
             className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-2"
           >
             <Save className="w-4 h-4" /> Save Settings
@@ -488,7 +754,11 @@ export const SettingsPage: React.FC = () => {
           <button
             onClick={handleTestConnection}
             disabled={testing || isOffline}
-            title={isOffline ? 'Select Gemini, an OpenAI-compatible provider or Ollama to test a connection.' : 'Sends a minimal 1-token request to the saved provider'}
+            title={
+              isOffline
+                ? 'Select Gemini, an OpenAI-compatible provider or Ollama to test a connection.'
+                : 'Saves this form, then sends a 128-token probe to the provider'
+            }
             data-testid="ai-test-connection"
             className="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold flex items-center gap-2"
           >
@@ -497,7 +767,6 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
 
-        {savedNotice && <div className="text-emerald-400">Settings persisted securely.</div>}
         {actionError && (
           <div className="px-3 py-2 rounded border border-rose-500/40 bg-rose-500/15 text-rose-300">{actionError}</div>
         )}
@@ -532,7 +801,7 @@ export const SettingsPage: React.FC = () => {
                   <span>Connection failed</span>
                 )}
                 <span className="font-mono text-[10px] text-slate-400">
-                  {testResult.provider} · {testResult.model}
+                  {testResult.provider} · {testResult.resolvedModel || testResult.model}
                   {testResult.status ? ` · HTTP ${testResult.status}` : ''}
                 </span>
               </div>
@@ -540,6 +809,14 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
         )}
+
+        <p className="text-[10px] text-slate-500 leading-relaxed" data-testid="ai-storage-info">
+          Settings are stored in{' '}
+          <code className="font-mono text-slate-400">{storage?.databasePath || '<userData>/data/control-center.db'}</code> — API keys
+          are encrypted separately in{' '}
+          <code className="font-mono text-slate-400">{storage?.credentialsPath || '<userData>/credentials.enc.json'}</code>
+          {storage?.userDataPath ? ` (userData: ${storage.userDataPath}).` : '.'}
+        </p>
       </div>
     </div>
   );
