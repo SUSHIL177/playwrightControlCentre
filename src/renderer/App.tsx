@@ -4,6 +4,7 @@ import {
   DiscoveredTest,
   ExecutionBatch,
   FailureAnalysisRecord,
+  FailureScope,
   FolderNode,
   HealingProposal,
   NavRoute,
@@ -25,6 +26,8 @@ import { ExecutionHistoryPage } from './pages/ExecutionHistoryPage';
 import { ArtifactsPage } from './pages/ArtifactsPage';
 import { FlakyAndPerformancePage, SchedulerPage, SettingsPage } from './pages/IntelligenceAndSchedulerPages';
 import { FrameworkAuditPage } from './pages/FrameworkAuditPage';
+import { FlowImpactBuilderPage } from './pages/FlowImpactBuilderPage';
+import { AgentHubPage } from './pages/AgentHubPage';
 
 async function safeInvoke<T>(label: string, promise: Promise<T>, fallback: T): Promise<T> {
   try {
@@ -44,6 +47,8 @@ export default function App() {
   const [allTests, setAllTests] = useState<DiscoveredTest[]>([]);
   const [batches, setBatches] = useState<ExecutionBatch[]>([]);
   const [failures, setFailures] = useState<FailureAnalysisRecord[]>([]);
+  /** Latest-execution scope — Failure Intelligence is strictly bound to this batch. */
+  const [failureScope, setFailureScope] = useState<FailureScope | null>(null);
   const [proposals, setProposals] = useState<HealingProposal[]>([]);
   const [logs, setLogs] = useState<TerminalLogChunk[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -86,17 +91,31 @@ export default function App() {
   const loadProjectData = useCallback(async (projectId: string) => {
     // Load each feed independently so one failing module never blocks the rest
     // (Dashboard, Test Explorer, Reports & History all share this refresh path).
-    const [tree, tests, batchList, failureList, proposalList] = await Promise.all([
+    const [tree, tests, batchList, scope, proposalList] = await Promise.all([
       safeInvoke('getTestTree', window.pwControlCenter.getTestTree(projectId), [] as FolderNode[]),
       safeInvoke('listTests', window.pwControlCenter.listTests(projectId), [] as DiscoveredTest[]),
       safeInvoke('listExecutionBatches', window.pwControlCenter.listExecutionBatches(projectId), [] as ExecutionBatch[]),
-      safeInvoke('listFailures', window.pwControlCenter.listFailures(projectId), [] as FailureAnalysisRecord[]),
+      // Older/shared clients without the latest-execution scope fall back to the flat list.
+      typeof (window.pwControlCenter as any).getFailureScope === 'function'
+        ? safeInvoke<FailureScope | null>('getFailureScope', window.pwControlCenter.getFailureScope(projectId), null)
+        : Promise.resolve(null),
       safeInvoke('listProposals', window.pwControlCenter.listProposals(projectId), [] as HealingProposal[]),
     ]);
     setTestTree(tree);
     setAllTests(tests);
     setBatches(batchList);
-    setFailures(failureList);
+    // The backend resolves the newest batch and returns ONLY its failures — never older runs.
+    setFailureScope(scope);
+    if (scope) {
+      setFailures(scope.failures);
+    } else {
+      const legacy = await safeInvoke(
+        'listFailures',
+        window.pwControlCenter.listFailures(projectId),
+        [] as FailureAnalysisRecord[]
+      );
+      setFailures(legacy);
+    }
     setProposals(proposalList);
   }, []);
 
@@ -416,7 +435,8 @@ export default function App() {
               mode={route}
               failures={failures}
               proposals={proposals}
-              latestBatchId={batches[0]?.id}
+              latestBatchId={failureScope?.latestBatch?.id ?? batches[0]?.id}
+              latestBatch={failureScope?.latestBatch ?? null}
               onRefresh={async () => {
                 if (activeProject) await loadProjectData(activeProject.id);
               }}
@@ -441,6 +461,36 @@ export default function App() {
 
           {route === 'code-audit' && (
             <FrameworkAuditPage project={activeProject} refreshKey={executionVersion} />
+          )}
+
+          {route === 'flow-builder' && (
+            <FlowImpactBuilderPage
+              project={activeProject}
+              isRunning={isRunning}
+              onRunImpacted={(specPaths: string[]) =>
+                handleStartExecution({
+                  mode: 'spec',
+                  targetPaths: specPaths,
+                  browsers: ['chromium'],
+                  headed: false,
+                  workers: 4,
+                  description: `Impacted tests (${specPaths.length} spec${specPaths.length === 1 ? '' : 's'})`,
+                })
+              }
+              onRefreshData={async () => {
+                if (activeProject) await loadProjectData(activeProject.id);
+              }}
+            />
+          )}
+
+          {route === 'agent-hub' && (
+            <AgentHubPage
+              project={activeProject}
+              isRunning={isRunning}
+              onRefreshData={async () => {
+                if (activeProject) await loadProjectData(activeProject.id);
+              }}
+            />
           )}
 
           {route === 'scheduler' && <SchedulerPage project={activeProject} refreshKey={executionVersion} />}

@@ -19,6 +19,8 @@ const SettingsService_1 = require("./services/SettingsService");
 const ArtifactCatalogService_1 = require("./services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("./services/SpecAnalysisService");
 const FrameworkAuditService_1 = require("./services/FrameworkAuditService");
+const DeterministicFlowEngine_1 = require("./services/DeterministicFlowEngine");
+const AgentOrchestratorService_1 = require("./services/AgentOrchestratorService");
 const RunHealthService_1 = require("./services/RunHealthService");
 const LocalBridgeServer_1 = require("./server/LocalBridgeServer");
 const PublicTunnelService_1 = require("./services/PublicTunnelService");
@@ -35,7 +37,9 @@ const analyticsService = new AnalyticsIntelligenceService_1.AnalyticsIntelligenc
 const schedulerReportService = new SchedulerAndReportService_1.SchedulerAndReportService(executionService);
 const artifactService = new ArtifactCatalogService_1.ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService_1.SpecAnalysisService();
-const bridgeServer = new LocalBridgeServer_1.LocalBridgeServer(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysisService, () => mainWindow);
+const flowEngine = new DeterministicFlowEngine_1.DeterministicFlowEngine();
+const agentOrchestrator = new AgentOrchestratorService_1.AgentOrchestratorService(settingsService);
+const bridgeServer = new LocalBridgeServer_1.LocalBridgeServer(discoveryService, executionService, failureService, analyticsService, schedulerReportService, settingsService, artifactService, specAnalysisService, flowEngine, agentOrchestrator, () => mainWindow);
 function createWindow() {
     mainWindow = new electron_1.BrowserWindow({
         width: 1480,
@@ -71,7 +75,10 @@ function registerIpcHandlers() {
         return result.canceled ? null : result.filePaths[0];
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.PROJECT_IMPORT, async (_, projectPath) => {
-        return discoveryService.importProject(projectPath);
+        const project = await discoveryService.importProject(projectPath);
+        // Every imported project carries its own agent contracts (.pacc/agents/*.md).
+        agentOrchestrator.ensureContracts(project.rootPath);
+        return project;
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_HAS_GIT_TOKEN, () => {
         return settingsService.hasGitToken();
@@ -91,6 +98,7 @@ function registerIpcHandlers() {
         if (req?.rememberToken && token) {
             settingsService.saveGitToken(token);
         }
+        agentOrchestrator.ensureContracts(project.rootPath);
         return project;
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.PROJECT_LIST, () => {
@@ -333,6 +341,56 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SCHEDULER_DELETE, (_, id) => {
         schedulerReportService.deleteSchedule(id);
         return true;
+    });
+    /* ── Failure Intelligence: latest-execution scope ───────────────────── */
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FAILURE_SCOPE, (_, projectId) => {
+        return failureService.getFailureScope(projectId);
+    });
+    /* ── Deterministic Flow & Impact Studio (zero AI) ─────────────────────── */
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FLOW_LIST_PAGE_OBJECTS, (_, projectId) => {
+        return flowEngine.listPageObjects(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FLOW_LIST_SPECS, (_, projectId) => {
+        return flowEngine.listSpecFiles(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FLOW_ANALYZE_IMPACT, (_, request) => {
+        return flowEngine.analyzeFlowImpact(request);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FLOW_GENERATE_SCRIPT, (_, request) => {
+        return flowEngine.generateScript(request);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.FLOW_APPLY_CHANGES, (_, request) => {
+        return flowEngine.applyChanges(request);
+    });
+    /* ── PACC multi-agent orchestrator ────────────────────────────────────── */
+    const emitAgentEvent = (event, payload) => {
+        try {
+            event.sender.send(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, payload);
+        }
+        catch {
+            /* renderer gone */
+        }
+    };
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_HUB, (_, projectId) => {
+        return agentOrchestrator.hubState(projectId);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, (_, projectId, role, markdown) => {
+        return agentOrchestrator.saveContract(projectId, role, markdown);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, (_, config) => {
+        return agentOrchestrator.saveRoleConfig(config);
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RUN, (event, request) => {
+        return agentOrchestrator.runSingle(request, (_channel, payload) => emitAgentEvent(event, payload));
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, (event, request) => {
+        return agentOrchestrator.runWorkflow(request, (_channel, payload) => emitAgentEvent(event, payload));
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_APPROVE, (event, request) => {
+        return agentOrchestrator.approve(request, (_channel, payload) => emitAgentEvent(event, payload));
+    });
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.AGENT_REJECT, (_, request) => {
+        return agentOrchestrator.reject(request);
     });
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_GET, () => {
         return settingsService.getSettings();

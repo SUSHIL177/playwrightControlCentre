@@ -8,6 +8,9 @@ exports.initDb = initDb;
 exports.openUserDatabase = openUserDatabase;
 exports.openRawDatabase = openRawDatabase;
 exports.closeUserDatabase = closeUserDatabase;
+exports.getLatestBatchRow = getLatestBatchRow;
+exports.listFailureRowsForBatch = listFailureRowsForBatch;
+exports.listProposalRowsForBatch = listProposalRowsForBatch;
 exports.getDb = getDb;
 const sql_js_1 = __importDefault(require("sql.js"));
 const path_1 = __importDefault(require("path"));
@@ -154,6 +157,31 @@ function closeUserDatabase(userId) {
             /* best effort — the file is being wiped anyway */
         }
     }
+}
+function getLatestBatchRow(db, projectId) {
+    const row = db
+        .prepare(`SELECT id, start_time, status, total_tests, passed, failed, description
+         FROM execution_batches
+        WHERE project_id = ?
+        ORDER BY start_time DESC
+        LIMIT 1`)
+        .get(projectId);
+    return row ?? null;
+}
+/** Failure analyses recorded for exactly one execution batch (never older runs). */
+function listFailureRowsForBatch(db, executionId) {
+    return db
+        .prepare('SELECT * FROM failure_analyses WHERE execution_id = ? ORDER BY created_at DESC')
+        .all(executionId);
+}
+/** Healing proposals whose parent failure belongs to exactly one execution batch. */
+function listProposalRowsForBatch(db, projectId, executionId) {
+    return db
+        .prepare(`SELECT p.* FROM healing_proposals p
+         JOIN failure_analyses f ON f.id = p.failure_id
+        WHERE p.project_id = ? AND f.execution_id = ?
+        ORDER BY p.created_at DESC`)
+        .all(projectId, executionId);
 }
 function getDb() {
     const tenantDb = (0, tenant_1.tenantContext)()?.db;

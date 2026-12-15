@@ -15,6 +15,8 @@ const SettingsService_1 = require("../main/services/SettingsService");
 const ArtifactCatalogService_1 = require("../main/services/ArtifactCatalogService");
 const SpecAnalysisService_1 = require("../main/services/SpecAnalysisService");
 const FrameworkAuditService_1 = require("../main/services/FrameworkAuditService");
+const DeterministicFlowEngine_1 = require("../main/services/DeterministicFlowEngine");
+const AgentOrchestratorService_1 = require("../main/services/AgentOrchestratorService");
 const dispatchCore_1 = require("./dispatchCore");
 const auth_1 = require("./auth");
 const hub_1 = require("./hub");
@@ -59,6 +61,8 @@ const schedulerReportService = new SchedulerAndReportService_1.SchedulerAndRepor
 const artifactService = new ArtifactCatalogService_1.ArtifactCatalogService();
 const specAnalysisService = new SpecAnalysisService_1.SpecAnalysisService();
 const auditService = FrameworkAuditService_1.frameworkAuditService;
+const flowEngine = new DeterministicFlowEngine_1.DeterministicFlowEngine();
+const agentOrchestrator = new AgentOrchestratorService_1.AgentOrchestratorService(settingsService);
 const services = {
     discovery: discoveryService,
     execution: executionService,
@@ -69,6 +73,8 @@ const services = {
     artifacts: artifactService,
     specAnalysis: specAnalysisService,
     audit: auditService,
+    flow: flowEngine,
+    agents: agentOrchestrator,
 };
 // ── SSE fan-out, strictly per tenant ─────────────────────────────────────────
 const sseClients = new Map();

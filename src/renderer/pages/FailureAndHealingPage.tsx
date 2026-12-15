@@ -2,15 +2,17 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sparkles, Wrench, Check, X, RotateCcw, PlayCircle, ShieldAlert,
   ChevronDown, ChevronRight, Terminal, FlaskConical, AlertTriangle,
-  Eye, Loader2, Trash2,
+  Eye, Loader2, Trash2, CheckCircle2,
 } from 'lucide-react';
-import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, NavRoute } from '@shared/types';
+import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, LatestBatchSummary, NavRoute } from '@shared/types';
 
 interface FailureAndHealingPageProps {
   mode: 'failures' | 'healing';
   failures: FailureAnalysisRecord[];
   proposals: HealingProposal[];
   latestBatchId?: string;
+  /** Newest execution batch — Failure Intelligence is scoped to it exclusively. */
+  latestBatch?: LatestBatchSummary | null;
   onRefresh: () => Promise<void>;
   /** Switch routes (used to jump to the proposal screen right after generation). */
   onNavigate?: (route: NavRoute) => void;
@@ -23,6 +25,7 @@ export const FailureAndHealingPage: React.FC<FailureAndHealingPageProps> = ({
   failures,
   proposals,
   latestBatchId,
+  latestBatch,
   onRefresh,
   onNavigate,
   onRunHeadedSpec,
@@ -190,6 +193,26 @@ export const FailureAndHealingPage: React.FC<FailureAndHealingPageProps> = ({
           </div>
         </div>
 
+        {/* Scope badge — Failure Intelligence never shows anything but the newest execution. */}
+        <div
+          className="flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-lg border border-sky-500/30 bg-sky-500/10 text-[11px]"
+          data-testid="failure-scope-badge"
+        >
+          <span className="font-bold uppercase tracking-[0.16em] text-sky-300 text-[10px]">Latest execution only</span>
+          {latestBatch ? (
+            <>
+              <code className="font-mono text-sky-200 bg-black/30 rounded px-1.5 py-0.5">{latestBatch.id}</code>
+              <span className="text-slate-300">
+                {new Date(latestBatch.startTime).toLocaleString()} · {latestBatch.totalTests} test
+                {latestBatch.totalTests === 1 ? '' : 's'} · {latestBatch.passed} passed · {latestBatch.failed} failed
+              </span>
+              {latestBatch.description && <span className="text-slate-500 truncate max-w-[280px]">— {latestBatch.description}</span>}
+            </>
+          ) : (
+            <span className="text-slate-300">No execution recorded for this project yet.</span>
+          )}
+        </div>
+
         {actionError && (
           <div className="px-4 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs">
             {actionError}
@@ -201,10 +224,27 @@ export const FailureAndHealingPage: React.FC<FailureAndHealingPageProps> = ({
         )}
 
         {failures.length === 0 ? (
-          <div className="bg-pw-panel border border-pw-border rounded-xl p-8 text-center text-sm text-slate-400">
-            No analyzed failure records yet. Execute tests — failures are analyzed automatically after each run — or click{' '}
-            <strong className="text-sky-400">Analyze Latest Batch Failures</strong>.
-          </div>
+          latestBatch && latestBatch.failed === 0 ? (
+            <div
+              className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-8 text-center space-y-2"
+              data-testid="latest-execution-green"
+            >
+              <CheckCircle2 className="w-9 h-9 text-emerald-400 mx-auto" />
+              <p className="text-sm font-semibold text-emerald-300">Latest Execution Passed — 0 Failures to Triage</p>
+              <p className="text-xs text-slate-400">
+                Batch <code className="font-mono text-emerald-200">{latestBatch.id}</code> finished with{' '}
+                {latestBatch.passed}/{latestBatch.totalTests} passing tests. Earlier failures stay archived and are intentionally
+                hidden here.
+              </p>
+            </div>
+          ) : (
+            <div className="bg-pw-panel border border-pw-border rounded-xl p-8 text-center text-sm text-slate-400">
+              {latestBatch
+                ? 'No analyzed failure records for the latest batch yet. Failures are analyzed automatically after each run — or click '
+                : 'No execution recorded yet. Execute tests — failures are analyzed automatically after each run — or click '}
+              <strong className="text-sky-400">Analyze Latest Batch Failures</strong>.
+            </div>
+          )
         ) : (
           <div className="space-y-4">
             {failures.map((f) => (

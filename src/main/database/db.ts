@@ -142,6 +142,55 @@ export function closeUserDatabase(userId: string): void {
   }
 }
 
+/**
+ * Latest-execution scoping primitives.
+ *
+ * Failure Intelligence is bound to the NEWEST batch only — these queries are the single
+ * source of truth for "what was the last run" and "which failures belong to it", so no
+ * caller can accidentally widen the scope back to historical executions.
+ */
+export interface LatestBatchRow {
+  id: string;
+  start_time: string;
+  status: string;
+  total_tests: number;
+  passed: number;
+  failed: number;
+  description: string;
+}
+
+export function getLatestBatchRow(db: PersistentSqliteDB, projectId: string): LatestBatchRow | null {
+  const row = db
+    .prepare(
+      `SELECT id, start_time, status, total_tests, passed, failed, description
+         FROM execution_batches
+        WHERE project_id = ?
+        ORDER BY start_time DESC
+        LIMIT 1`
+    )
+    .get(projectId) as LatestBatchRow | undefined;
+  return row ?? null;
+}
+
+/** Failure analyses recorded for exactly one execution batch (never older runs). */
+export function listFailureRowsForBatch(db: PersistentSqliteDB, executionId: string): any[] {
+  return db
+    .prepare('SELECT * FROM failure_analyses WHERE execution_id = ? ORDER BY created_at DESC')
+    .all(executionId) as any[];
+}
+
+/** Healing proposals whose parent failure belongs to exactly one execution batch. */
+export function listProposalRowsForBatch(db: PersistentSqliteDB, projectId: string, executionId: string): any[] {
+  return db
+    .prepare(
+      `SELECT p.* FROM healing_proposals p
+         JOIN failure_analyses f ON f.id = p.failure_id
+        WHERE p.project_id = ? AND f.execution_id = ?
+        ORDER BY p.created_at DESC`
+    )
+    .all(projectId, executionId) as any[];
+}
+
 export function getDb(): PersistentSqliteDB {
   const tenantDb = tenantContext()?.db;
   if (tenantDb) return tenantDb;

@@ -333,6 +333,62 @@ const mock = {
   openArtifact: async () => undefined,
   revealArtifact: async () => undefined,
   listFailures: async () => [FAILURE, FAIL_OLD_1, FAIL_OLD_2],
+  // Failure Intelligence is scoped to the newest batch only.
+  getFailureScope: async () => ({
+    projectId: 'p1',
+    latestBatch: { id: BATCH.id, startTime: BATCH.startTime, status: BATCH.status, totalTests: BATCH.totalTests, passed: BATCH.passed, failed: BATCH.failed, description: BATCH.description },
+    failures: [FAILURE],
+  }),
+  // Deterministic Flow & Impact Studio (zero AI)
+  flowListPageObjects: async () => [{ relativePath: 'pages/CheckoutPage.ts', className: 'CheckoutPage' }],
+  flowListSpecFiles: async () => [{ relativePath: 'tests/checkout.spec.ts', testCount: 1 }],
+  flowAnalyzeImpact: async (req) => ({
+    projectId: req.projectId,
+    changeType: req.changeType,
+    target: req.targetRouteOrModule,
+    analyzedAt: new Date().toISOString(),
+    impactedPageObjects: [{ relativePath: 'pages/CheckoutPage.ts', className: 'CheckoutPage', line: 4, matchedSymbols: [req.targetRouteOrModule], routes: ['/checkout'], reason: 'navigates to /checkout' }],
+    impactedTests: [{ relativePath: 'tests/checkout.spec.ts', testTitle: 'checkout flow', line: 3, tags: ['@smoke'], reason: 'spec imports CheckoutPage' }],
+    recommendedCommand: 'npx playwright test tests/checkout.spec.ts',
+    recommendedSpecPaths: ['tests/checkout.spec.ts'],
+    recommendedTags: ['@smoke'],
+    scanSummary: { pageObjects: 1, fixtures: 0, specFiles: 1, tests: 1, routes: 1, symbols: 4 },
+    notes: ['Scanned 1 page object(s), 1 spec file(s), 1 test(s), 1 route(s).'],
+    deterministic: true,
+  }),
+  flowGenerateScript: async (req) => ({
+    mode: req.mode,
+    pageObjectClass: 'CheckoutPage',
+    deterministic: true,
+    warnings: [],
+    files: [
+      { relativePath: 'pages/CheckoutPage.ts', action: 'create', originalCode: '', proposedCode: "import { Locator, Page } from '@playwright/test';\n\nexport class CheckoutPage {\n  readonly page: Page;\n}\n", explanation: 'New page object', unifiedDiff: '--- a/pages/CheckoutPage.ts\n+++ b/pages/CheckoutPage.ts' },
+    ],
+  }),
+  flowApplyChanges: async () => ({ ok: true, message: 'Applied 1 file(s) — backups in .pw-control-center-backups/x', appliedFiles: ['pages/CheckoutPage.ts'], backupDir: '.pw-control-center-backups/x' }),
+  // PACC multi-agent hub
+  getAgentHub: async () => ({
+    projectId: 'p-1',
+    llmAvailable: false,
+    runs: [],
+    contracts: ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].map((role) => ({
+      role,
+      title: `${role} agent`,
+      relativePath: `.pacc/agents/${role}.md`,
+      absolutePath: `/fixture/.pacc/agents/${role}.md`,
+      markdown: `# ${role}\n\n## Role & Objective\n\nTest contract.\n\n## Input Contract\n\n## Strict Guardrails\n\n## Output JSON Schema\n\n## Learned Project Memory\n`,
+      sections: { 'Role & Objective': 'Test contract.' },
+      learnedRules: [],
+      config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' },
+    })),
+  }),
+  saveAgentContract: async (_id, role, markdown) => ({ role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown, sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } }),
+  saveAgentConfig: async (config) => ({ [config.role]: config }),
+  runAgent: async (req) => ({ runId: 'AGENT-TEST-0001', projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: { summary: 'offline' } }] }),
+  runAgentWorkflow: async (req) => ({ runId: 'AGENT-TEST-0002', projectId: req.projectId, kind: 'chain', roles: req.roles, status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: req.roles.map((role, index) => ({ index, role, title: `${role} agent`, status: 'done', summary: `${role} done`, confidence: 0.5 })) }),
+  approveAgentRun: async () => ({ ok: true, message: 'Applied 1 file(s)', appliedFiles: ['pages/CheckoutPage.ts'], contractUpdated: true }),
+  rejectAgentRun: async () => ({ ok: true, message: 'Rejection recorded', appliedFiles: [], contractUpdated: true }),
+  onAgentProgress: () => () => {},
   listProposals: async () => proposalList,
   analyzeBatchFailures: async () => [FAILURE],
   generateHealingProposal: async () => {
@@ -437,11 +493,13 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('AI scope: Latest Run shows occurrence badge only for repeats', !bodyText().includes('2x in scope'));
   check('AI scope: Latest Run shows a single Locator Issue category bar', /Locator Issue/.test(bodyText()));
 
+  // Part-1 contract: the failure feed the whole app receives is the newest batch ONLY, so
+  // widening the Execution Scope pills must never resurrect stale failures.
   const allRunsPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'All Runs');
   if (allRunsPill) { click(allRunsPill); await flush(400); }
-  check('AI scope: All Runs reveals the older batch failure', bodyText().includes('applies promo'));
-  check('AI scope: repeat failure deduplicated to one unique entry with 2x badge', bodyText().includes('2x in scope'));
-  check('AI scope: All Runs shows both categories', /Locator Issue/.test(bodyText()) && /Timeout Issue/.test(bodyText()));
+  check('AI scope: All Runs keeps the newest-batch failure visible', bodyText().includes('checkout flow'));
+  check('AI scope: All Runs never resurrects an older-batch failure', !bodyText().includes('applies promo'));
+  check('AI scope: All Runs shows only the newest batch category', /Locator Issue/.test(bodyText()) && !/Timeout Issue/.test(bodyText()));
 
   const locatorBar = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('Locator Issue'));
   if (locatorBar) { click(locatorBar); await flush(200); }
@@ -449,11 +507,11 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
 
   const allCats = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('All Categories'));
   if (allCats) { click(allCats); await flush(200); }
-  check('AI scope: All Categories restores the full unique list', bodyText().includes('checkout flow') && bodyText().includes('applies promo'));
+  check('AI scope: All Categories keeps the newest-batch list intact', bodyText().includes('checkout flow') && !bodyText().includes('applies promo'));
 
   const last5Pill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Last 5 Runs');
   if (last5Pill) { click(last5Pill); await flush(300); }
-  check('AI scope: switching to Last 5 Runs re-renders immediately', bodyText().includes('applies promo') && bodyText().includes('2x in scope'));
+  check('AI scope: Last 5 Runs never resurrects stale failures', !bodyText().includes('applies promo') && bodyText().includes('checkout flow'));
 
   const latestPill = [...window.document.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Latest Run (1)');
   if (latestPill) { click(latestPill); await flush(200); }
@@ -535,6 +593,8 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   // Failure Intelligence — self-heal flow
   nav('Failure Intelligence'); await flush();
   check('Failure Intelligence mounts', /Failure Intelligence/i.test(bodyText()));
+  check('Failure Intelligence badges the exact latest batch being triaged', /Latest execution only/i.test(bodyText()) && bodyText().includes(BATCH.id));
+  check('stale failures from older batches are not listed', !/stale locator fingerprint from an older run/.test(bodyText()));
   const healAllBtn = findButton('Self-Heal All');
   check('Self-Heal All button shows eligible count', !!healAllBtn && /\(1\)/.test(healAllBtn.textContent || ''));
   click(healAllBtn);
@@ -627,6 +687,40 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('export dropdown offers Markdown and JSON', !!mdOption && [...window.document.querySelectorAll('button')].some((b) => (b.textContent || '').includes('JSON (.json)')));
   if (mdOption) { click(mdOption); await flush(200); }
   check('export falls back to a browser download of the markdown file', exportAnchorClicks.some((n) => /^framework-audit-\d{8}\.md$/.test(n)));
+
+  // Flow & Impact Studio (deterministic, zero AI)
+  nav('Flow & Impact Studio'); await flush(300);
+  check('Flow & Impact Studio mounts', /Flow & Impact Studio/.test(bodyText()));
+  check('Flow studio advertises the zero-AI guarantee', /Zero-AI/i.test(bodyText()) && /deterministic/i.test(bodyText()));
+  const impactInput = [...window.document.querySelectorAll('input')].find((i) => (i.placeholder || '').includes('/checkout'));
+  check('impact analyzer accepts a route or module target', !!impactInput);
+  if (impactInput) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(impactInput, '/checkout');
+    impactInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await flush(150);
+    const analyzeBtn = findButton('Analyze Impact');
+    if (analyzeBtn) { click(analyzeBtn); await flush(400); }
+    check('impact analysis lists impacted page objects with file:line', /pages\/CheckoutPage\.ts/.test(bodyText()));
+    check('impact analysis lists impacted tests with their tags', /checkout flow/.test(bodyText()) && /@smoke/.test(bodyText()));
+    check('impact analysis prints the targeted run command', /npx playwright test tests\/checkout\.spec\.ts/.test(bodyText()));
+    const runImpactedBtn = window.document.querySelector('[data-testid="run-impacted-tests"]');
+    check(
+      'Run Impacted Tests Now is wired to the execution engine',
+      !!runImpactedBtn &&
+        (runImpactedBtn.disabled
+          ? /Run in progress/.test(runImpactedBtn.textContent || '')
+          : /Run Impacted Tests Now \(\d+\)/.test(runImpactedBtn.textContent || ''))
+    );
+  }
+  check('structured step builder renders its table', /Target name \/ label \/ testId/.test(bodyText()));
+
+  // AI Agent Hub
+  nav('AI Agent Hub'); await flush(300);
+  check('AI Agent Hub mounts', /AI Agent Hub/.test(bodyText()) && /Agent contracts/.test(bodyText()));
+  check('all eight agent contracts are selectable', ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].every((r) => bodyText().toLowerCase().includes(r)));
+  check('offline deterministic mode is disclosed when no provider key exists', /Offline deterministic mode/i.test(bodyText()));
+  check('single-agent and chained workflow modes are offered', !!findButton('Single agent') && !!findButton('Chained workflow'));
 
   // Test Explorer — click a test to reveal implemented steps
   nav('Test Explorer'); await flush(250);

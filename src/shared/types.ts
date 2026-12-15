@@ -14,7 +14,9 @@ export type NavRoute =
   | 'reports'
   | 'history'
   | 'settings'
-  | 'team';
+  | 'team'
+  | 'flow-builder'
+  | 'agent-hub';
 
 export type BrowserType = 'chromium' | 'firefox' | 'webkit';
 export type TestStatus = 'passed' | 'failed' | 'skipped' | 'timedOut' | 'flaky' | 'running' | 'pending';
@@ -490,4 +492,283 @@ export interface PublicShareStatus {
   provider?: 'cloudflared' | 'ngrok';
   /** Human-readable failure reason when the tunnel could not start or died. */
   error?: string;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Failure Intelligence — latest-execution scope
+ * Failure Intelligence is STRICTLY bound to the newest execution batch for a
+ * project: stale failures from earlier runs are never shown.
+ * ══════════════════════════════════════════════════════════════════════════ */
+export interface LatestBatchSummary {
+  id: string;
+  startTime: string;
+  status: ExecutionBatch['status'];
+  totalTests: number;
+  passed: number;
+  failed: number;
+  description: string;
+}
+
+export interface FailureScope {
+  projectId: string;
+  latestBatch: LatestBatchSummary | null;
+  failures: FailureAnalysisRecord[];
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Deterministic Flow Impact Analyzer & POM Script Builder
+ * 100% deterministic — TypeScript/regex parsing + structured templates only.
+ * No LLM, no AI provider, no sampling: identical input ⇒ identical output.
+ * ══════════════════════════════════════════════════════════════════════════ */
+export type FlowChangeType = 'flow_modified' | 'new_feature' | 'defect_fix';
+
+export interface FlowImpactRequest {
+  projectId: string;
+  changeType: FlowChangeType;
+  /** Route (e.g. `/checkout`) or module / Page Object class (e.g. `PaymentPage`). */
+  targetRouteOrModule: string;
+  /** Method or selector that changed, e.g. `submitOrder` or `button[name="Pay Now"]`. */
+  affectedActionOrSelector?: string;
+  /** Free-text notes — documentation / PR summary only, never parsed for decisions. */
+  description?: string;
+}
+
+export interface ImpactedPageObject {
+  relativePath: string;
+  className: string;
+  line: number;
+  matchedSymbols: string[];
+  routes: string[];
+  reason: string;
+}
+
+export interface ImpactedTest {
+  relativePath: string;
+  testTitle: string;
+  line: number;
+  tags: string[];
+  projectName?: string | null;
+  reason: string;
+}
+
+export interface FlowImpactScanSummary {
+  pageObjects: number;
+  fixtures: number;
+  specFiles: number;
+  tests: number;
+  routes: number;
+  symbols: number;
+}
+
+export interface FlowImpactResult {
+  projectId: string;
+  changeType: FlowChangeType;
+  target: string;
+  analyzedAt: string;
+  impactedPageObjects: ImpactedPageObject[];
+  impactedTests: ImpactedTest[];
+  /** `npx playwright test <specs>` — empty when nothing matched. */
+  recommendedCommand: string;
+  recommendedSpecPaths: string[];
+  recommendedTags: string[];
+  scanSummary: FlowImpactScanSummary;
+  /** Deterministic, human-readable rationale lines (why each match exists). */
+  notes: string[];
+  deterministic: true;
+}
+
+export type FlowStepType =
+  | 'navigate'
+  | 'fill'
+  | 'click'
+  | 'select'
+  | 'assert_visible'
+  | 'assert_text'
+  | 'assert_url';
+
+export type LocatorKind = 'role' | 'label' | 'testId' | 'placeholder' | 'text';
+
+export interface FlowStep {
+  id: string;
+  type: FlowStepType;
+  locatorKind?: LocatorKind;
+  /** ARIA role for `locatorKind === 'role'` (button, link, heading, textbox, combobox…). */
+  role?: string;
+  /** Target name / label / testId / text / URL — depending on the step type. */
+  target: string;
+  /** Input value or expected value (unused for pure clicks / visibility checks). */
+  value?: string;
+  /** Page Object class this step belongs to (auto-suggested from `pages/`). */
+  pageObjectClass?: string;
+}
+
+export interface GeneratedFileChange {
+  /** Project-relative path with forward slashes. */
+  relativePath: string;
+  action: 'create' | 'modify';
+  originalCode: string;
+  proposedCode: string;
+  /** Literal before→after insertions (modify only) — applied against the live file. */
+  edits?: Array<{ before: string; after: string }>;
+  explanation: string;
+  unifiedDiff: string;
+}
+
+export interface FlowGenerationRequest {
+  projectId: string;
+  mode: 'new_script' | 'update_existing';
+  /** PascalCase feature name, e.g. `Checkout` → `CheckoutPage` / `checkout.spec.ts`. */
+  featureName: string;
+  testTitle?: string;
+  tags?: string[];
+  steps: FlowStep[];
+  /** update_existing: target POM + spec (project-relative). */
+  pageObjectRelativePath?: string;
+  specRelativePath?: string;
+}
+
+export interface FlowGenerationResult {
+  mode: 'new_script' | 'update_existing';
+  pageObjectClass: string;
+  files: GeneratedFileChange[];
+  warnings: string[];
+  deterministic: true;
+}
+
+export interface FlowApplyRequest {
+  projectId: string;
+  files: Array<{
+    relativePath: string;
+    action: 'create' | 'modify';
+    proposedCode: string;
+    /** Optional literal insertions applied against the live file instead of a wholesale write. */
+    edits?: Array<{ before: string; after: string }>;
+  }>;
+}
+
+export interface FlowApplyResult {
+  ok: boolean;
+  message: string;
+  appliedFiles: string[];
+  backupDir?: string;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * PACC multi-agent orchestrator (markdown contracts in `.pacc/agents/*.md`)
+ * ══════════════════════════════════════════════════════════════════════════ */
+export type AgentRole =
+  | 'explorer'
+  | 'analyst'
+  | 'planner'
+  | 'generator'
+  | 'reviewer'
+  | 'triager'
+  | 'healer'
+  | 'optimizer';
+
+export type AgentProvider = 'gemini' | 'openai' | 'ollama' | 'heuristic_offline';
+
+export interface AgentRoleConfig {
+  role: AgentRole;
+  provider: AgentProvider;
+  model: string;
+  endpoint?: string;
+}
+
+export interface AgentContract {
+  role: AgentRole;
+  title: string;
+  /** `.pacc/agents/<role>.md` (project-relative). */
+  relativePath: string;
+  absolutePath: string;
+  markdown: string;
+  /** Parsed `## Section` → body. */
+  sections: Record<string, string>;
+  learnedRules: string[];
+  config: AgentRoleConfig;
+}
+
+export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error';
+
+export interface AgentRunStep {
+  index: number;
+  role: AgentRole;
+  title: string;
+  status: AgentStepStatus;
+  startedAt?: string;
+  finishedAt?: string;
+  summary: string;
+  confidence?: number;
+  /** Parsed structured output (Output JSON Schema). */
+  output?: unknown;
+  fileChanges?: GeneratedFileChange[];
+  provider?: AgentProvider;
+  model?: string;
+  error?: string;
+}
+
+export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'awaiting_approval' | 'applied' | 'rejected';
+
+export interface AgentRunResult {
+  runId: string;
+  projectId: string;
+  kind: 'single' | 'chain';
+  roles: AgentRole[];
+  steps: AgentRunStep[];
+  status: AgentRunStatus;
+  startedAt: string;
+  finishedAt?: string;
+  input: string;
+  appliedFiles?: string[];
+  backupDir?: string;
+  feedback?: string;
+}
+
+export interface AgentTaskRequest {
+  projectId: string;
+  role: AgentRole;
+  input: string;
+  targetPaths?: string[];
+}
+
+export interface AgentWorkflowRequest {
+  projectId: string;
+  roles: AgentRole[];
+  input: string;
+  targetPaths?: string[];
+}
+
+export interface AgentDecisionRequest {
+  projectId: string;
+  runId: string;
+  /** Optional per-file override captured from the diff viewer. */
+  editedFiles?: Array<{ relativePath: string; proposedCode: string }>;
+  /** Rejection feedback — appended to the contract's Learned Project Memory. */
+  feedback?: string;
+}
+
+export interface AgentDecisionResult {
+  ok: boolean;
+  message: string;
+  appliedFiles: string[];
+  backupDir?: string;
+  contractUpdated?: boolean;
+}
+
+export interface AgentProgressEvent {
+  runId: string;
+  projectId: string;
+  stepIndex: number;
+  role: AgentRole;
+  phase: 'queued' | 'start' | 'response' | 'step_done' | 'step_error' | 'done' | 'apply';
+  message: string;
+  timestamp: string;
+}
+
+export interface AgentHubState {
+  projectId: string;
+  contracts: AgentContract[];
+  runs: AgentRunResult[];
+  /** False when no provider key is configured — agents then run in deterministic offline mode. */
+  llmAvailable: boolean;
 }

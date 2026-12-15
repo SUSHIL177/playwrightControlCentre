@@ -6,11 +6,13 @@ import {
   DefectClassification,
   FailureAnalysisRecord,
   FailureCategory,
+  FailureScope,
   HealingProposal,
   HealingProgressEvent,
+  LatestBatchSummary,
 } from '../../shared/types';
 import { IPC } from '../../shared/ipcChannels';
-import { getDb } from '../database/db';
+import { getDb, getLatestBatchRow, listFailureRowsForBatch, listProposalRowsForBatch } from '../database/db';
 import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import { SettingsService } from './SettingsService';
 
@@ -1014,19 +1016,53 @@ ${validationLog.slice(-6000)}
     `).run(category, classification, healingEligible, failureId);
   }
 
+  /**
+   * Failures for the NEWEST execution batch only.
+   *
+   * Failure Intelligence must never show stale failures from an earlier run: a green latest
+   * batch means "0 failures to triage", even when older batches failed. Resolution order:
+   *   1. newest `execution_batches` row for the project (by start_time),
+   *   2. none  → [] (nothing has run yet),
+   *   3. failed === 0 → [] (latest execution is green),
+   *   4. otherwise → analyses whose execution_id === latest batch id.
+   */
   listFailures(projectId: string): FailureAnalysisRecord[] {
-    const db = getDb();
-    const rows = db
-      .prepare('SELECT * FROM failure_analyses WHERE project_id = ? ORDER BY created_at DESC')
-      .all(projectId) as any[];
-    return rows.map((r) => this.mapRow(r));
+    return this.getFailureScope(projectId).failures;
   }
 
+  /** Latest batch + its failures — the exact pair the UI badges ("analyzing RUN-…"). */
+  getFailureScope(projectId: string): FailureScope {
+    const db = getDb();
+    const latest = getLatestBatchRow(db, projectId);
+    if (!latest) {
+      return { projectId, latestBatch: null, failures: [] };
+    }
+    const latestBatch: LatestBatchSummary = {
+      id: latest.id,
+      startTime: latest.start_time,
+      status: latest.status as LatestBatchSummary['status'],
+      totalTests: latest.total_tests ?? 0,
+      passed: latest.passed ?? 0,
+      failed: latest.failed ?? 0,
+      description: latest.description ?? '',
+    };
+    // Green (or failure-free) latest run → nothing to triage. This is what stops stale
+    // failures from a previous execution leaking into the page.
+    if ((latest.failed ?? 0) === 0) {
+      return { projectId, latestBatch, failures: [] };
+    }
+    const failures = listFailureRowsForBatch(db, latest.id).map((r) => this.mapRow(r));
+    return { projectId, latestBatch, failures };
+  }
+
+  /**
+   * Healing proposals for the NEWEST execution batch only — a proposal is only meaningful
+   * while its parent failure is in the run being triaged.
+   */
   listProposals(projectId: string): HealingProposal[] {
     const db = getDb();
-    const rows = db
-      .prepare('SELECT * FROM healing_proposals WHERE project_id = ? ORDER BY created_at DESC')
-      .all(projectId) as any[];
+    const latest = getLatestBatchRow(db, projectId);
+    const rows = latest ? listProposalRowsForBatch(db, projectId, latest.id) : [];
     return rows.map((r) => ({
       id: r.id,
       failureId: r.failure_id,

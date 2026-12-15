@@ -37,6 +37,7 @@ export const IPC = {
 
   FAILURE_ANALYZE_BATCH: 'failure:analyze-batch',
   FAILURE_LIST: 'failure:list',
+  FAILURE_SCOPE: 'failure:scope',
   FAILURE_RECLASSIFY: 'failure:reclassify',
   HEALING_GENERATE: 'healing:generate',
   HEALING_VALIDATE: 'healing:validate',
@@ -69,6 +70,23 @@ export const IPC = {
   SETTINGS_SAVE: 'settings:save',
   SETTINGS_SAVE_API_KEY: 'settings:save-api-key',
   SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
+
+  // Deterministic Flow & Impact Studio (zero AI)
+  FLOW_LIST_PAGE_OBJECTS: 'flow:list-page-objects',
+  FLOW_LIST_SPECS: 'flow:list-specs',
+  FLOW_ANALYZE_IMPACT: 'flow:analyze-impact',
+  FLOW_GENERATE_SCRIPT: 'flow:generate-script',
+  FLOW_APPLY_CHANGES: 'flow:apply-changes',
+
+  // PACC multi-agent orchestrator (markdown contracts)
+  AGENT_HUB: 'agent:hub',
+  AGENT_SAVE_CONTRACT: 'agent:save-contract',
+  AGENT_SAVE_CONFIG: 'agent:save-config',
+  AGENT_RUN: 'agent:run',
+  AGENT_RUN_WORKFLOW: 'agent:run-workflow',
+  AGENT_APPROVE: 'agent:approve',
+  AGENT_REJECT: 'agent:reject',
+  AGENT_PROGRESS_EVENT: 'agent:progress-event',
 
   // Public HTTPS tunnel (Cloudflare quick tunnel / ngrok) for the 17890 bridge.
   SHARE_START: 'share:start',

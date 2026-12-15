@@ -75,6 +75,29 @@ const controlCenterAPI = {
     rejectProposal: (proposalId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.HEALING_REJECT, proposalId),
     rollbackProposal: (proposalId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.HEALING_ROLLBACK, proposalId),
     listProposals: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.HEALING_LIST, projectId),
+    /* ── Failure Intelligence: latest execution only ── */
+    getFailureScope: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FAILURE_SCOPE, projectId),
+    /* ── Deterministic Flow & Impact Studio (zero AI) ── */
+    flowListPageObjects: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_LIST_PAGE_OBJECTS, projectId),
+    flowListSpecFiles: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_LIST_SPECS, projectId),
+    flowAnalyzeImpact: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_ANALYZE_IMPACT, request),
+    flowGenerateScript: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_GENERATE_SCRIPT, request),
+    flowApplyChanges: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_APPLY_CHANGES, request),
+    /* ── PACC multi-agent orchestrator ── */
+    getAgentHub: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HUB, projectId),
+    saveAgentContract: (projectId, role, markdown) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
+    saveAgentConfig: (config) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, config),
+    runAgent: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN, request),
+    runAgentWorkflow: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, request),
+    approveAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_APPROVE, request),
+    rejectAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_REJECT, request),
+    onAgentProgress: (cb) => {
+        const listener = (_, payload) => cb(payload);
+        electron_1.ipcRenderer.on(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, listener);
+        return () => {
+            electron_1.ipcRenderer.removeListener(ipcChannels_1.IPC.AGENT_PROGRESS_EVENT, listener);
+        };
+    },
     getFlakyTests: (projectId, minRuns) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.INTEL_FLAKY_TESTS, projectId, minRuns),
     getTestSteps: (projectId, testId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.TESTS_GET_STEPS, projectId, testId),
     getCrossBrowserMatrix: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.INTEL_CROSS_BROWSER, projectId),
