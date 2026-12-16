@@ -248,7 +248,15 @@ window.ResizeObserver = ResizeObserverStub;
 global.ResizeObserver = ResizeObserverStub;
 window.HTMLElement.prototype.scrollIntoView = function () {};
 window.scrollTo = () => {};
-window.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect;
+window.HTMLElement.prototype.getBoundingClientRect = function () {
+  if (this.classList?.contains('recharts-responsive-container')) {
+    return { x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 192, width: 800, height: 192, toJSON: () => ({}) };
+  }
+  return originalGetBoundingClientRect.call(this);
+};
+window.requestAnimationFrame = global.requestAnimationFrame = (cb) => setTimeout(() => cb(window.performance.now()), 0);
+window.cancelAnimationFrame = global.cancelAnimationFrame = (id) => clearTimeout(id);
 console.error = (...args) => { if (!String(args[0]).includes('Warning')) process.stdout.write(`[console.error] ${args.map(String).join(' ')}\n`); };
 
 // ── Mock bridge ──────────────────────────────────────────────────────────────
@@ -267,6 +275,7 @@ const agentOverrideCalls = [];
 const agentRunCalls = [];
 const healingDownloadCalls = [];
 const healingHtmlOpenCalls = [];
+const agentContractReadCalls = [];
 const agentContractResetCalls = [];
 const agentConfigPayload = () => ({
   globalAi: { ...agentGlobalAi },
@@ -451,13 +460,21 @@ const mock = {
       role,
       title: `${role} agent`,
       relativePath: `.pacc/agents/${role}.md`,
+    })),
+  }),
+  getAgentContract: async (projectId, role) => {
+    agentContractReadCalls.push({ projectId, role });
+    return {
+      role,
+      title: `${role} agent`,
+      relativePath: `.pacc/agents/${role}.md`,
       absolutePath: `/fixture/.pacc/agents/${role}.md`,
       markdown: `# ${role}\n\n## Role & Objective\n\nTest contract.\n\n## Input Contract\n\n## Strict Guardrails\n\n## Output JSON Schema\n\n## Learned Project Memory\n`,
       sections: { 'Role & Objective': 'Test contract.' },
       learnedRules: [],
       config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' },
-    })),
-  }),
+    };
+  },
   saveAgentContract: async (_id, role, markdown) => ({ role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown, sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } }),
   resetAgentContract: async (projectId, role) => {
     agentContractResetCalls.push({ projectId, role });
@@ -683,8 +700,8 @@ window.pwControlCenter = mock;
 window.URL.createObjectURL = () => 'blob:mock-export';
 window.URL.revokeObjectURL = () => {};
 const exportAnchorClicks = [];
-const origAnchorClick = window.HTMLAnchorElement.prototype.click;
-window.HTMLAnchorElement.prototype.click = function () { exportAnchorClicks.push(this.download || ''); return origAnchorClick.call(this); };
+// jsdom cannot perform browser navigation/downloads; record the download request only.
+window.HTMLAnchorElement.prototype.click = function () { exportAnchorClicks.push(this.download || ''); };
 
 // ── Drive the bundle ─────────────────────────────────────────────────────────
 const results = [];
@@ -1143,6 +1160,30 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   nav('AI Agent Hub'); await flush(800);
   check('AI Agent Hub mounts', /AI Agent Hub/.test(bodyText()) && /Agent contracts/.test(bodyText()));
   check('all eight agent contracts are selectable', ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].every((r) => bodyText().toLowerCase().includes(r)));
+  check('no role selection shows neither settings nor Markdown and performs no contract fetch', !!testid('agent-contract-hidden') && !testid('agent-contract-content') && !testid('agent-config-row') && agentContractReadCalls.length === 0);
+  const initialHealerRoleTab = testid('agent-role-healer');
+  if (initialHealerRoleTab) { click(initialHealerRoleTab); await flush(100); }
+  check(
+    'selecting healer shows provider/model settings and a closed contract badge without fetching Markdown',
+    !!testid('agent-config-row') && !!testid('agent-provider-select') && !!testid('agent-model-override') &&
+      !!testid('agent-open-contract') && /\.pacc\/agents\/healer\.md/.test(testid('agent-open-contract')?.textContent || '') &&
+      !testid('agent-contract-details') && !testid('agent-contract-content') && agentContractReadCalls.length === 0
+  );
+  const openHealerContract = testid('agent-open-contract');
+  if (openHealerContract) { click(openHealerContract); await flush(100); }
+  check('the explicit contract badge fetches and opens healer Markdown', !!testid('agent-contract-details') && !!testid('agent-contract-content') && /Test contract/.test(testid('agent-contract-content')?.value || '') && agentContractReadCalls.length === 1 && agentContractReadCalls[0].role === 'healer');
+  check('the editor header exposes an accessible Hide .md File / Close Contract control', !!testid('agent-contract-header') && testid('agent-hide-contract')?.closest('[data-testid="agent-contract-header"]') === testid('agent-contract-header') && testid('agent-hide-contract')?.getAttribute('aria-label') === 'Hide .md File / Close Contract');
+  const hideContractButton = testid('agent-hide-contract');
+  if (hideContractButton) { click(hideContractButton); await flush(100); }
+  check('closing the editor clears Markdown but keeps the selected role settings and closed badge', !!testid('agent-config-row') && !!testid('agent-provider-select') && !!testid('agent-open-contract') && !testid('agent-contract-details') && !testid('agent-contract-content') && !bodyText().includes('Test contract.') && agentContractReadCalls.length === 1);
+  if (testid('agent-open-contract')) { click(testid('agent-open-contract')); await flush(100); }
+  check('reopening through the badge fetches healer Markdown on demand', !!testid('agent-contract-content') && agentContractReadCalls.length === 2 && agentContractReadCalls[1].role === 'healer');
+  const explorerContractTab = testid('agent-role-explorer');
+  if (explorerContractTab) { click(explorerContractTab); await flush(100); }
+  check('selecting a different role clears open Markdown without fetching', !!testid('agent-config-row') && !!testid('agent-open-contract') && /\.pacc\/agents\/explorer\.md/.test(testid('agent-open-contract')?.textContent || '') && !testid('agent-contract-details') && !testid('agent-contract-content') && !bodyText().includes('Test contract.') && agentContractReadCalls.length === 2);
+  if (testid('agent-open-contract')) { click(testid('agent-open-contract')); await flush(100); }
+  check('the selected role opens only after its own badge is clicked', !!testid('agent-contract-content') && agentContractReadCalls.length === 3 && agentContractReadCalls[2].role === 'explorer');
+  if (testid('agent-hide-contract')) { click(testid('agent-hide-contract')); await flush(100); }
   check('single-agent and chained workflow modes are offered', !!findButton('Single agent') && !!findButton('Chained workflow'));
 
   // Active AI Engine banner + per-agent "Model Override"
@@ -1215,12 +1256,25 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   }
   await flush(100);
   check('Mission Control shows the current retry attempt without duplicating timed-out partial output', /retry attempt output/.test(testid('agent-live-ai-output')?.textContent || '') && !/discarded partial attempt/.test(testid('agent-live-ai-output')?.textContent || '') && /~4 tokens/.test(testid('agent-live-ai-pane')?.textContent || ''));
-  const healerContractTab = testid('agent-role-healer');
-  if (healerContractTab) { click(healerContractTab); await flush(100); }
+  const healerRoleTabAfterRun = testid('agent-role-healer');
+  const healerReadsBeforeSelection = agentContractReadCalls.length;
+  if (healerRoleTabAfterRun) { click(healerRoleTabAfterRun); await flush(100); }
+  check(
+    'healer role selection exposes its settings and closed contract badge without a Markdown fetch',
+    !!testid('agent-config-row') && !!testid('agent-provider-select') && !!testid('agent-model-override') &&
+      !!testid('agent-open-contract') && /\.pacc\/agents\/healer\.md/.test(testid('agent-open-contract')?.textContent || '') &&
+      !testid('agent-contract-details') && !testid('agent-contract-content') && agentContractReadCalls.length === healerReadsBeforeSelection
+  );
+  const healerContractBadge = testid('agent-open-contract');
+  if (healerContractBadge) { click(healerContractBadge); await flush(100); }
+  check('clicking the healer contract badge fetches and displays its Markdown', !!testid('agent-contract-details') && !!testid('agent-contract-content') && agentContractReadCalls.length === healerReadsBeforeSelection + 1 && agentContractReadCalls.at(-1)?.role === 'healer');
   const resetHealerContractButton = testid('agent-reset-healer-contract-v2');
   check('Mission Control exposes the optimized healer contract reset', !!resetHealerContractButton && /Reset to Optimized v2 Contract/.test(resetHealerContractButton.textContent || ''));
   if (resetHealerContractButton) { click(resetHealerContractButton); await flush(100); }
   check('the healer contract reset button invokes its project-scoped bridge', agentContractResetCalls.some((call) => call.projectId === 'p1' && call.role === 'healer'));
+  const closeResetHealerContract = testid('agent-hide-contract');
+  if (closeResetHealerContract) { click(closeResetHealerContract); await flush(100); }
+  check('closing the reset healer contract clears its Markdown editor', !!testid('agent-config-row') && !testid('agent-contract-details') && !testid('agent-contract-content'));
   check('Mission Control retains the application-defect alert without proposing test edits', !!testid('agent-mission-application-defects') && /Application Defect \(Test Code Preserved\)/i.test(testid('agent-mission-application-defects')?.textContent || ''));
   check('healer card shows classification, validation duration, updated path and before/after diff', !!successfulHealingCase && /Automation Healed & Updated/.test(successfulHealingCase.textContent || '') && /Validated: Passed in 1\.87s/.test(successfulHealingCase.textContent || '') && /tests\/checkout\.spec\.ts/.test(testid('healing-updated-path')?.textContent || '') && /getByText\('Checkout'\)/.test(testid('healing-code-diff')?.textContent || '') && /getByRole\('button'/.test(testid('healing-code-diff')?.textContent || ''));
   const defectCard = [...window.document.querySelectorAll('[data-testid="healing-case"]')].find((node) => /payment service outage/.test(node.textContent || ''));

@@ -260,6 +260,7 @@ if (!window.pwControlCenter) {
     flowGenerateScript: (req: any) => rpc('flowGenerateScript', req),
     flowApplyChanges: (req: any) => rpc('flowApplyChanges', req),
     getAgentHub: (id: string) => rpc('getAgentHub', id),
+    getAgentContract: (id: string, role: string) => rpc('getAgentContract', id, role),
     saveAgentContract: (id: string, role: string, md: string) => rpc('saveAgentContract', id, role, md),
     resetAgentContract: (id: string, role: string) => rpc('resetAgentContract', id, role),
     saveAgentConfig: (cfg: any) => rpc('saveAgentConfig', cfg),

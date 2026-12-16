@@ -255,6 +255,8 @@ function createDispatch(services, hooks) {
             /* ── PACC multi-agent orchestration ── */
             case 'getAgentHub':
                 return services.agents.hubState(args[0]);
+            case 'getAgentContract':
+                return services.agents.getContract(args[0], args[1]);
             case 'saveAgentContract':
                 return services.agents.saveContract(args[0], args[1], args[2]);
             case 'resetAgentContract':

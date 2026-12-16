@@ -979,15 +979,24 @@ class AgentOrchestratorService {
             config,
         };
     }
+    /** Load one project-scoped Markdown contract only after the user opens that agent. */
+    getContract(projectId, role) {
+        const meta = metaFor(role);
+        const { root } = readProject(projectId);
+        this.ensureContracts(root);
+        const file = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, AGENTS_DIR, `${meta.role}.md`));
+        const markdown = readIfExists(file) ?? buildContractMarkdown(meta);
+        return this.buildContract(projectId, meta, markdown, this.roleConfigs()[meta.role]);
+    }
     hubState(projectId) {
         const { root } = readProject(projectId);
         this.ensureContracts(root);
         const configs = this.roleConfigs();
-        const contracts = AGENT_META.map((meta) => {
-            const absolutePath = path_1.default.join(root, AGENTS_DIR, `${meta.role}.md`);
-            const markdown = readIfExists(absolutePath) ?? buildContractMarkdown(meta);
-            return this.buildContract(projectId, meta, markdown, configs[meta.role]);
-        });
+        const contracts = AGENT_META.map((meta) => ({
+            role: meta.role,
+            title: meta.title,
+            relativePath: path_1.default.join(AGENTS_DIR, `${meta.role}.md`).replace(/\\/g, '/'),
+        }));
         const globalAi = this.globalEngine();
         return {
             projectId,

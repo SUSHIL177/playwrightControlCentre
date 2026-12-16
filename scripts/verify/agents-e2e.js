@@ -115,7 +115,10 @@ const readZipEntry = (filePath, wantedName) => {
   check('all eight contracts are scaffolded under .pacc/agents', roles.every((r) => fs.existsSync(path.join(proj, '.pacc/agents', `${r}.md`))));
   const explorerMd = fs.readFileSync(path.join(proj, '.pacc/agents/explorer.md'), 'utf8');
   check('contract carries the five mandated sections', ['## Role & Objective','## Input Contract','## Strict Guardrails','## Output JSON Schema','## Learned Project Memory'].every((s) => explorerMd.includes(s)));
-  check('hub state exposes 8 contracts with role configs', hub.contracts.length === 8 && hub.contracts.every((c) => c.config && c.config.provider));
+  check('hub state exposes contract metadata without Markdown bodies or absolute paths', hub.contracts.length === 8 && hub.contracts.every((c) => c.role && c.title && c.relativePath && !Object.hasOwn(c, 'markdown') && !Object.hasOwn(c, 'absolutePath')));
+  check('hub state exposes resolved agent configs separately', Object.keys(hub.configs).length === 8 && hub.configs.explorer.provider);
+  const openedExplorerContract = agents.getContract('p1', 'explorer');
+  check('opening one contract returns its Markdown on demand', openedExplorerContract.markdown.includes('## Role & Objective') && openedExplorerContract.role === 'explorer');
   const healerContractPath = path.join(proj, '.pacc/agents/healer.md');
   const healerContract = fs.readFileSync(healerContractPath, 'utf8');
   check('optimized healer contract includes the forensic decision matrix and safe patch rules', ['## Forensic Decision Matrix (Optimized v2)', 'application_defect', 'stale_locator', 'strict_mode_collision', 'timing_sync', 'navigation_state', 'waitForTimeout', '{ force: true }'].every((term) => healerContract.includes(term)));
