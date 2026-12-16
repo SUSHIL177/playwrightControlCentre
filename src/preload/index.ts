@@ -149,6 +149,8 @@ const controlCenterAPI = {
 
   /* ── PACC multi-agent orchestrator ── */
   getAgentHub: (projectId: string): Promise<AgentHubState> => ipcRenderer.invoke(IPC.AGENT_HUB, projectId),
+  getAgentContract: (projectId: string, role: AgentRole): Promise<AgentContract> =>
+    ipcRenderer.invoke(IPC.AGENT_GET_CONTRACT, projectId, role),
   saveAgentContract: (projectId: string, role: AgentRole, markdown: string): Promise<AgentContract> =>
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
   resetAgentContract: (projectId: string, role: AgentRole): Promise<AgentContract> =>

@@ -14,6 +14,7 @@ import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import {
   AgentConfigsPayload,
   AgentContract,
+  AgentContractSummary,
   AgentEngineSummary,
   AgentHealingCase,
   AgentHealingOutput,
@@ -1056,15 +1057,25 @@ export class AgentOrchestratorService {
     };
   }
 
+  /** Load one project-scoped Markdown contract only after the user opens that agent. */
+  getContract(projectId: string, role: AgentRole): AgentContract {
+    const meta = metaFor(role);
+    const { root } = readProject(projectId);
+    this.ensureContracts(root);
+    const file = assertPathWithinRoot(root, path.join(root, AGENTS_DIR, `${meta.role}.md`));
+    const markdown = readIfExists(file) ?? buildContractMarkdown(meta);
+    return this.buildContract(projectId, meta, markdown, this.roleConfigs()[meta.role]);
+  }
+
   hubState(projectId: string): AgentHubState {
     const { root } = readProject(projectId);
     this.ensureContracts(root);
     const configs = this.roleConfigs();
-    const contracts = AGENT_META.map((meta) => {
-      const absolutePath = path.join(root, AGENTS_DIR, `${meta.role}.md`);
-      const markdown = readIfExists(absolutePath) ?? buildContractMarkdown(meta);
-      return this.buildContract(projectId, meta, markdown, configs[meta.role]);
-    });
+    const contracts: AgentContractSummary[] = AGENT_META.map((meta) => ({
+      role: meta.role,
+      title: meta.title,
+      relativePath: path.join(AGENTS_DIR, `${meta.role}.md`).replace(/\\/g, '/'),
+    }));
     const globalAi = this.globalEngine();
     return {
       projectId,

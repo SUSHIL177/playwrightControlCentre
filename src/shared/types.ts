@@ -891,12 +891,16 @@ export interface HealingReportArtifactSummary {
 
 export type HealingReportKind = 'pdf' | 'bundle';
 
-export interface AgentContract {
+export interface AgentContractSummary {
   role: AgentRole;
   title: string;
   /** `.pacc/agents/<role>.md` (project-relative). */
   relativePath: string;
+}
+
+export interface AgentContract extends AgentContractSummary {
   absolutePath: string;
+  /** Loaded only after the user opens a contract. */
   markdown: string;
   /** Parsed `## Section` → body. */
   sections: Record<string, string>;
@@ -1022,7 +1026,8 @@ export type AgentEvent = AgentProgressEvent | AgentStreamEvent;
 
 export interface AgentHubState {
   projectId: string;
-  contracts: AgentContract[];
+  /** Role/path metadata only. Contract Markdown is fetched explicitly when opened. */
+  contracts: AgentContractSummary[];
   runs: AgentRunResult[];
   /** False when no provider key is configured — agents then run in deterministic offline mode. */
   llmAvailable: boolean;

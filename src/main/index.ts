@@ -435,6 +435,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.AGENT_HUB, (_, projectId: string) => {
     return agentOrchestrator.hubState(projectId);
   });
+  ipcMain.handle(IPC.AGENT_GET_CONTRACT, (_, projectId: string, role: string) => {
+    return agentOrchestrator.getContract(projectId, role as any);
+  });
   ipcMain.handle(IPC.AGENT_SAVE_CONTRACT, (_, projectId: string, role: string, markdown: string) => {
     return agentOrchestrator.saveContract(projectId, role as any, markdown);
   });

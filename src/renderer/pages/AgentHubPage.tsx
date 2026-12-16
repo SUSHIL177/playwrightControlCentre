@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -433,7 +433,11 @@ const AgentMissionControl: React.FC<AgentMissionControlProps> = ({
 
 export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshData, onOpenSettings }) => {
   const [state, setState] = useState<AgentHubState | null>(null);
-  const [activeRole, setActiveRole] = useState<AgentRole>('explorer');
+  const [selectedRole, setSelectedRole] = useState<AgentRole | null>(null);
+  const [openContractRole, setOpenContractRole] = useState<AgentRole | null>(null);
+  const [activeContract, setActiveContract] = useState<AgentContract | null>(null);
+  const [contractLoading, setContractLoading] = useState(false);
+  const contractRequestId = useRef(0);
   const [contractDraft, setContractDraft] = useState('');
   const [contractDirty, setContractDirty] = useState(false);
   const [savingContract, setSavingContract] = useState(false);
@@ -465,7 +469,42 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   const [healingReportAction, setHealingReportAction] = useState<'pdf' | 'bundle' | 'html' | null>(null);
   const [healingReportNotice, setHealingReportNotice] = useState('');
 
-  const load = async () => {
+  const openContract = async (role: AgentRole, forceReload = false) => {
+    if (!project) return;
+    if (!forceReload && openContractRole === role && activeContract) return;
+    if (forceReload && contractDirty) return;
+
+    const requestId = ++contractRequestId.current;
+    setSelectedRole(role);
+    setOpenContractRole(role);
+    setActiveContract(null);
+    setContractDraft('');
+    setContractDirty(false);
+    setContractLoading(true);
+    setError(null);
+    try {
+      const contract = await window.pwControlCenter.getAgentContract(project.id, role);
+      if (requestId !== contractRequestId.current) return;
+      setActiveContract(contract);
+      setContractDraft(contract.markdown);
+    } catch (err: any) {
+      if (requestId === contractRequestId.current) setError(err?.message || 'Could not load the selected agent contract.');
+    } finally {
+      if (requestId === contractRequestId.current) setContractLoading(false);
+    }
+  };
+
+  const hideContract = () => {
+    if (contractDirty && !window.confirm('Discard unsaved changes to this agent contract?')) return;
+    contractRequestId.current += 1;
+    setOpenContractRole(null);
+    setActiveContract(null);
+    setContractDraft('');
+    setContractDirty(false);
+    setContractLoading(false);
+  };
+
+  const load = async (includeOpenContract = true) => {
     if (!project) return;
     setError(null);
     try {
@@ -479,10 +518,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           .then((catalog) => setOverrideModels((catalog?.models || []).map((m) => m.id)))
           .catch(() => setOverrideModels([]));
       }
-      const contract = hub.contracts.find((c) => c.role === activeRole) ?? hub.contracts[0];
-      if (contract) {
-        setActiveRole(contract.role);
-        if (!contractDirty) setContractDraft(contract.markdown);
+      if (includeOpenContract && openContractRole && !contractDirty) {
+        await openContract(openContractRole, true);
       }
       if (hub.runs[0] && !run) {
         setRun(hub.runs[0]);
@@ -494,7 +531,14 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   };
 
   useEffect(() => {
-    void load();
+    contractRequestId.current += 1;
+    setSelectedRole(null);
+    setOpenContractRole(null);
+    setActiveContract(null);
+    setContractDraft('');
+    setContractDirty(false);
+    setContractLoading(false);
+    void load(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id]);
 
@@ -528,12 +572,11 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     return () => window.clearInterval(timer);
   }, [running]);
 
-  const activeContract: AgentContract | null = useMemo(
-    () => state?.contracts.find((c) => c.role === activeRole) ?? null,
-    [state, activeRole]
-  );
-
-  const activeConfig: AgentResolvedConfig | null = agentConfigs?.configs?.[activeRole] ?? null;
+  const activeConfig: AgentResolvedConfig | null = selectedRole ? agentConfigs?.configs?.[selectedRole] ?? null : null;
+  const selectedContractPath = selectedRole
+    ? state?.contracts.find((contract) => contract.role === selectedRole)?.relativePath ?? `.pacc/agents/${selectedRole}.md`
+    : '';
+  const selectedContractIsOpen = selectedRole !== null && openContractRole === selectedRole;
 
   /** Model choices for the override selector: fetched catalogue + the global model + role defaults. */
   const overrideModelOptions = useMemo(() => {
@@ -553,40 +596,49 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   }, [agentConfigs, overrideModels, activeConfig]);
 
   const selectRole = (role: AgentRole) => {
-    setActiveRole(role);
-    const contract = state?.contracts.find((c) => c.role === role);
-    setContractDraft(contract?.markdown ?? '');
+    contractRequestId.current += 1;
+    setSelectedRole(role);
+    setOpenContractRole(null);
+    setActiveContract(null);
+    setContractDraft('');
     setContractDirty(false);
+    setContractLoading(false);
+    setCustomModelRole(null);
   };
 
   const saveContract = async () => {
-    if (!project) return;
+    if (!project || !selectedRole || openContractRole !== selectedRole) return;
+    const role = selectedRole;
+    const requestId = contractRequestId.current;
     setSavingContract(true);
     setError(null);
     try {
-      const saved = await window.pwControlCenter.saveAgentContract(project.id, activeRole, contractDraft);
-      setState((prev) =>
-        prev ? { ...prev, contracts: prev.contracts.map((c) => (c.role === saved.role ? saved : c)) } : prev
-      );
+      const saved = await window.pwControlCenter.saveAgentContract(project.id, role, contractDraft);
+      // A role switch or close while the write is in flight must not restore hidden Markdown.
+      if (requestId !== contractRequestId.current) return;
+      setActiveContract(saved);
+      setContractDraft(saved.markdown);
       setContractDirty(false);
     } catch (err: any) {
-      setError(err?.message || 'Saving the contract failed.');
+      if (requestId === contractRequestId.current) setError(err?.message || 'Saving the contract failed.');
     } finally {
       setSavingContract(false);
     }
   };
 
   const resetHealerContract = async () => {
-    if (!project || activeRole !== 'healer') return;
+    if (!project || selectedRole !== 'healer' || openContractRole !== 'healer') return;
+    const requestId = contractRequestId.current;
     setResettingContract(true);
     setError(null);
     try {
       const reset = await window.pwControlCenter.resetAgentContract(project.id, 'healer');
+      if (requestId !== contractRequestId.current) return;
+      setActiveContract(reset);
       setContractDraft(reset.markdown);
       setContractDirty(false);
-      setState((prev) => prev ? { ...prev, contracts: prev.contracts.map((item) => item.role === 'healer' ? reset : item) } : prev);
     } catch (err: any) {
-      setError(err?.message || 'Resetting the healer contract failed.');
+      if (requestId === contractRequestId.current) setError(err?.message || 'Resetting the healer contract failed.');
     } finally {
       setResettingContract(false);
     }
@@ -602,21 +654,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     try {
       const payload = await window.pwControlCenter.saveAgentOverride(role, override);
       setAgentConfigs(payload);
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              globalAi: payload.globalAi,
-              configs: payload.configs,
-              contracts: prev.contracts.map((c) => {
-                const cfg: AgentResolvedConfig | undefined = payload.configs[c.role];
-                return cfg
-                  ? { ...c, config: { ...c.config, provider: cfg.provider, model: cfg.model, endpoint: cfg.endpoint } }
-                  : c;
-              }),
-            }
-          : prev
-      );
+      setState((prev) => prev ? { ...prev, globalAi: payload.globalAi, configs: payload.configs } : prev);
     } catch (err: any) {
       setError(err?.message || 'Saving the agent override failed.');
     } finally {
@@ -820,7 +858,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           </span>
           <AiProfileSwitcher compact onActivated={() => { void load(); }} />
           <button
-            onClick={load}
+            onClick={() => { void load(); }}
             title="Reload contracts and runs"
             className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
           >
@@ -894,73 +932,59 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <Workflow className="w-4 h-4 text-indigo-400" /> Agent contracts
             </h2>
-            <div className="flex items-center gap-2">
-              {savingConfig && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
-              {activeRole === 'healer' && (
-                <button
-                  type="button"
-                  onClick={() => void resetHealerContract()}
-                  disabled={resettingContract || savingContract}
-                  data-testid="agent-reset-healer-contract-v2"
-                  title="Replace this project’s healer markdown with the optimized forensic contract v2"
-                  className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-100 text-[11px] font-semibold flex items-center gap-1.5"
-                >
-                  {resettingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  Reset to Optimized v2 Contract
-                </button>
-              )}
-              <button
-                onClick={saveContract}
-                disabled={savingContract || !contractDirty}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1.5"
-              >
-                {savingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                Save contract
-              </button>
-            </div>
           </div>
 
           <div className="flex flex-wrap gap-1.5">
             {ROLE_ORDER.map((role) => {
-              const contract = state?.contracts.find((c) => c.role === role);
               const cfg = agentConfigs?.configs[role];
               return (
                 <button
                   key={role}
+                  type="button"
                   onClick={() => selectRole(role)}
                   data-testid={`agent-role-${role}`}
+                  aria-pressed={selectedRole === role}
+                  aria-controls="agent-config-row"
                   className={`px-2.5 py-1.5 rounded text-[11px] font-medium border ${
-                    activeRole === role
+                    selectedRole === role
                       ? 'bg-indigo-500/15 border-indigo-500 text-indigo-200'
                       : 'bg-slate-800 border-pw-border text-slate-300 hover:text-white'
                   }`}
-                  title={
-                    cfg && !cfg.inherited
-                      ? `${contract?.title ?? role} — override ${cfg.effectiveProvider}/${cfg.effectiveModel}`
-                      : `${contract?.title ?? role} — inherits the global engine`
-                  }
+                  title={`Select ${role} agent settings`}
                 >
                   {role}
-                  <span
-                    className={`ml-1 text-[9px] ${cfg && !cfg.inherited ? 'text-amber-300' : 'text-slate-500'}`}
-                  >
-                    {cfg && !cfg.inherited ? '★' : '↺'}
-                  </span>
+                  {selectedRole === role && (
+                    <span
+                      className={`ml-1 text-[9px] ${cfg && !cfg.inherited ? 'text-amber-300' : 'text-slate-500'}`}
+                      aria-label={cfg && !cfg.inherited ? 'Model override active' : 'Inherits global model'}
+                    >
+                      {cfg && !cfg.inherited ? '★' : '↺'}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          {activeContract && (
-            <>
+          {selectedRole === null ? (
+            <div
+              data-testid="agent-contract-hidden"
+              role="status"
+              className="rounded-lg border border-pw-border bg-black/20 p-3 text-[11px] text-slate-400"
+            >
+              Select an agent to view its Provider and Model Override settings. Contract Markdown stays closed until you click its file badge.
+            </div>
+          ) : (
+            <div className="space-y-3">
               <div className="flex flex-wrap items-end gap-2 text-[11px]" data-testid="agent-config-row">
+                {savingConfig && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />}
                 <label className="space-y-1 text-slate-400">
                   Provider
                   <select
                     value={activeConfig?.inherited || !activeConfig?.override.provider ? 'inherit' : activeConfig.override.provider}
                     onChange={(e) => {
                       const value = e.target.value as AgentProvider | 'inherit';
-                      void saveOverride(activeRole, {
+                      void saveOverride(selectedRole, {
                         provider: value,
                         // Switching provider without an explicit model keeps inheritance.
                         model: activeConfig?.override.model || 'inherit',
@@ -991,11 +1015,11 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                     onChange={(e) => {
                       const value = e.target.value;
                       if (value === '__custom__') {
-                        setCustomModelRole(activeRole);
+                        setCustomModelRole(selectedRole);
                         return;
                       }
                       setCustomModelRole(null);
-                      void saveOverride(activeRole, {
+                      void saveOverride(selectedRole, {
                         provider: activeConfig?.override.provider || 'inherit',
                         model: value === 'inherit' ? 'inherit' : value,
                       });
@@ -1017,13 +1041,13 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                   </select>
                 </label>
 
-                {(customModelRole === activeRole || (activeConfig?.override.model && !overrideModelOptions.includes(activeConfig.override.model))) && (
+                {(customModelRole === selectedRole || (activeConfig?.override.model && !overrideModelOptions.includes(activeConfig.override.model))) && (
                   <label className="space-y-1 text-slate-400">
                     Custom model
                     <input
                       defaultValue={activeConfig?.override.model || ''}
                       onBlur={(e) =>
-                        void saveOverride(activeRole, {
+                        void saveOverride(selectedRole, {
                           provider: activeConfig?.override.provider || 'inherit',
                           model: e.target.value.trim() || 'inherit',
                         })
@@ -1041,9 +1065,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
 
                 <button
                   type="button"
-                  onClick={() =>
-                    void saveOverride(activeRole, { provider: 'inherit', model: 'inherit' })
-                  }
+                  onClick={() => void saveOverride(selectedRole, { provider: 'inherit', model: 'inherit' })}
                   disabled={savingConfig || activeConfig?.inherited !== false}
                   data-testid="agent-reset-override"
                   title="Reset this agent to the global provider and model"
@@ -1065,27 +1087,105 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                 </span>
               </div>
 
-              <div className="text-[10px] text-slate-500 font-mono">{activeContract.relativePath}</div>
-              <textarea
-                value={contractDraft}
-                onChange={(e) => {
-                  setContractDraft(e.target.value);
-                  setContractDirty(true);
-                }}
-                spellCheck={false}
-                className="w-full h-72 bg-black/50 border border-pw-border rounded-lg p-3 text-[11px] leading-relaxed text-slate-200 font-mono"
-              />
-              {activeContract.learnedRules.length > 0 && (
-                <div className="bg-pw-navy border border-pw-border rounded-lg p-2.5 space-y-1">
-                  <div className="text-[10px] uppercase tracking-wider text-emerald-300">Learned project memory</div>
-                  {activeContract.learnedRules.slice(-6).map((rule) => (
-                    <div key={rule} className="text-[10px] text-slate-400">
-                      • {rule}
-                    </div>
-                  ))}
+              <button
+                type="button"
+                onClick={() => void openContract(selectedRole)}
+                disabled={contractLoading}
+                data-testid="agent-open-contract"
+                aria-expanded={selectedContractIsOpen}
+                aria-controls="agent-contract-details"
+                className="inline-flex items-center gap-2 rounded-lg border border-pw-border bg-slate-900/70 px-3 py-2 text-[11px] font-mono text-sky-200 hover:border-indigo-400/60 hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                📄 {selectedContractPath} — View / Edit Contract
+              </button>
+
+              {selectedContractIsOpen && contractLoading && (
+                <div data-testid="agent-contract-loading" role="status" className="rounded-lg border border-pw-border bg-black/20 p-3 text-[11px] text-slate-400">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Loading {selectedContractPath}…</span>
+                    <button
+                      type="button"
+                      onClick={hideContract}
+                      data-testid="agent-hide-contract"
+                      aria-label="Hide .md File / Close Contract"
+                      className="text-slate-300 hover:text-white"
+                    >
+                      Hide .md File
+                    </button>
+                  </div>
                 </div>
               )}
-            </>
+
+              {selectedContractIsOpen && activeContract && (
+                <div id="agent-contract-details" data-testid="agent-contract-details" className="space-y-3 rounded-lg border border-pw-border bg-black/20 p-3">
+                  <div data-testid="agent-contract-header" className="flex flex-wrap items-center justify-between gap-2 border-b border-pw-border pb-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-200">{activeContract.title}</div>
+                      <div className="text-[10px] text-slate-500 font-mono">{activeContract.relativePath}</div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedRole === 'healer' && (
+                        <button
+                          type="button"
+                          onClick={() => void resetHealerContract()}
+                          disabled={resettingContract || savingContract}
+                          data-testid="agent-reset-healer-contract-v2"
+                          title="Replace this project’s healer markdown with the optimized forensic contract v2"
+                          className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-100 text-[11px] font-semibold flex items-center gap-1.5"
+                        >
+                          {resettingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                          Reset to Optimized v2 Contract
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={saveContract}
+                        disabled={savingContract || !contractDirty}
+                        data-testid="agent-save-contract"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1.5"
+                      >
+                        {savingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        Save contract
+                      </button>
+                      <button
+                        type="button"
+                        onClick={hideContract}
+                        disabled={savingContract || resettingContract}
+                        data-testid="agent-hide-contract"
+                        aria-label="Hide .md File / Close Contract"
+                        title="Close the contract and clear its Markdown from view"
+                        className="px-3 py-1.5 rounded-lg border border-pw-border bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold"
+                      >
+                        Hide .md File
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    data-testid="agent-contract-content"
+                    aria-label={`${selectedRole} agent Markdown contract`}
+                    value={contractDraft}
+                    onChange={(e) => {
+                      setContractDraft(e.target.value);
+                      setContractDirty(true);
+                    }}
+                    spellCheck={false}
+                    className="w-full h-72 bg-black/50 border border-pw-border rounded-lg p-3 text-[11px] leading-relaxed text-slate-200 font-mono"
+                  />
+                  {activeContract.learnedRules.length > 0 && (
+                    <div className="bg-pw-navy border border-pw-border rounded-lg p-2.5 space-y-1">
+                      <div className="text-[10px] uppercase tracking-wider text-emerald-300">Learned project memory</div>
+                      {activeContract.learnedRules.slice(-6).map((rule) => (
+                        <div key={rule} className="text-[10px] text-slate-400">
+                          • {rule}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </section>
 

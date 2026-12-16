@@ -96,6 +96,7 @@ export const IPC = {
 
   // PACC multi-agent orchestrator (markdown contracts)
   AGENT_HUB: 'agent:hub',
+  AGENT_GET_CONTRACT: 'agent:get-contract',
   AGENT_SAVE_CONTRACT: 'agent:save-contract',
   AGENT_SAVE_CONFIG: 'agent:save-config',
   /** Global engine + resolved per-agent configs (inheritance applied). */

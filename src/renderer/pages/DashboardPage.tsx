@@ -864,7 +864,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
               </div>
               <div className="h-48 mt-1.5">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 800, height: 192 }}>
                   <BarChart data={columnData} margin={{ top: 8, right: 4, left: 0, bottom: 0 }} barCategoryGap="30%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis dataKey="label" stroke="#5b6b83" fontSize={9} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={12} />
@@ -893,7 +893,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </span>
               </div>
               <div className="h-48 mt-1.5">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 800, height: 192 }}>
                   <ComposedChart data={trendData} margin={{ top: 14, right: 4, left: 0, bottom: 0 }} barCategoryGap="36%">
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis dataKey="label" stroke="#5b6b83" fontSize={9} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={14} />

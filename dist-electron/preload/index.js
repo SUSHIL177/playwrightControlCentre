@@ -85,6 +85,7 @@ const controlCenterAPI = {
     flowApplyChanges: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.FLOW_APPLY_CHANGES, request),
     /* ── PACC multi-agent orchestrator ── */
     getAgentHub: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_HUB, projectId),
+    getAgentContract: (projectId, role) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_GET_CONTRACT, projectId, role),
     saveAgentContract: (projectId, role, markdown) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
     resetAgentContract: (projectId, role) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RESET_CONTRACT, projectId, role),
     saveAgentConfig: (config) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, config),
