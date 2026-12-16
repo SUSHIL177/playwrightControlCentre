@@ -499,6 +499,12 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.SETTINGS_CREDENTIAL_STATUS, (_, provider?: string) => settingsService.getCredentialStatus(provider));
   ipcMain.handle(IPC.SETTINGS_CLEAR_CREDENTIAL, (_, provider?: string) => settingsService.clearCredential(provider));
   ipcMain.handle(IPC.SETTINGS_STORAGE_INFO, () => settingsService.getStorageInfo());
+  ipcMain.handle(IPC.SETTINGS_PROFILES_LIST, () => settingsService.listAiProfiles());
+  ipcMain.handle(IPC.SETTINGS_PROFILE_SAVE, (_, profile) => settingsService.saveAiProfile(profile));
+  ipcMain.handle(IPC.SETTINGS_PROFILE_ACTIVATE, (_, profileId: string) => settingsService.activateAiProfile(profileId));
+  ipcMain.handle(IPC.SETTINGS_PROFILE_DELETE, (_, profileId: string) => settingsService.deleteAiProfile(profileId));
+  ipcMain.handle(IPC.SETTINGS_PROFILE_TEST, (_, profileId: string) => settingsService.testAiProfile(profileId));
+  ipcMain.handle(IPC.SETTINGS_CLEAN_ARTIFACTS, () => settingsService.cleanOldArtifacts());
 }
 
 app.whenReady().then(async () => {

@@ -434,6 +434,12 @@ function registerIpcHandlers() {
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_CREDENTIAL_STATUS, (_, provider) => settingsService.getCredentialStatus(provider));
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_CLEAR_CREDENTIAL, (_, provider) => settingsService.clearCredential(provider));
     electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_STORAGE_INFO, () => settingsService.getStorageInfo());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_PROFILES_LIST, () => settingsService.listAiProfiles());
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_PROFILE_SAVE, (_, profile) => settingsService.saveAiProfile(profile));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_PROFILE_ACTIVATE, (_, profileId) => settingsService.activateAiProfile(profileId));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_PROFILE_DELETE, (_, profileId) => settingsService.deleteAiProfile(profileId));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_PROFILE_TEST, (_, profileId) => settingsService.testAiProfile(profileId));
+    electron_1.ipcMain.handle(ipcChannels_1.IPC.SETTINGS_CLEAN_ARTIFACTS, () => settingsService.cleanOldArtifacts());
 }
 electron_1.app.whenReady().then(async () => {
     await (0, db_1.initDb)();

@@ -21,6 +21,7 @@ import { writeEffectiveConfig } from './effectiveConfig';
 import { runHealthService } from './RunHealthService';
 import { SettingsService } from './SettingsService';
 import { FailureIntelligenceService } from './FailureIntelligenceService';
+import { artifactRetentionService } from './ArtifactRetentionService';
 
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 /** Ceiling for the automatic post-run failure analysis — past this the analysis keeps running in the background. */
@@ -461,6 +462,11 @@ export class ExecutionEngineService {
           tag: options.tag,
         }
       );
+      try {
+        artifactRetentionService.pruneExecutionArtifacts();
+      } catch (error: any) {
+        console.warn('[Artifact Retention] Could not prune old execution artifacts:', error?.message || error);
+      }
 
       emitLog(
         'system',

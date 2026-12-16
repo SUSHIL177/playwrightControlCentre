@@ -8,6 +8,7 @@ import { SettingsService } from './SettingsService';
 import { applyPlannedWrites, unifiedDiff } from './changeApplier';
 import { LlmClientService } from './LlmClientService';
 import { HealingReportExportService } from './HealingReportExportService';
+import { artifactRetentionService } from './ArtifactRetentionService';
 import { canonicalAiProvider, isAiProviderConfigured, resolveAiEndpoint } from '../../shared/aiProviders';
 import { assertPathWithinRoot, ensureDirSync } from '../utils/pathSecurity';
 import {
@@ -79,6 +80,10 @@ const HEALER_JSON_SCHEMA = {
       issueType: "'stale_locator'|'strict_mode_collision'|'timing_sync'|'navigation_state'|'other'|null",
       rootCause: 'string',
       applicationDefectDetails: 'string | null',
+      subtype: 'string (Jira-ready defect or automation subtype)',
+      exactEvidence: 'string (verbatim failing assertion/error evidence)',
+      expectedBehavior: 'string (what the product/test contract expects)',
+      actualBehavior: 'string (what happened in this run)',
       targetFile: 'string',
       originalSnippet: 'string',
       replacementSnippet: 'string',
@@ -458,16 +463,33 @@ function compactStack(stack: string): string {
   return [leading, ...chosen].filter(Boolean).join('\n').slice(0, 10_000);
 }
 
+const HEALER_EVIDENCE_TOKEN_BUDGET = 6_000;
+const HEALER_EVIDENCE_CHAR_BUDGET = HEALER_EVIDENCE_TOKEN_BUDGET * 4;
+
+function clipContext(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  if (maxChars <= 0) return '';
+  if (maxChars < 80) return value.slice(0, maxChars);
+  const head = Math.ceil((maxChars - 40) * 0.72);
+  const tail = maxChars - 40 - head;
+  return `${value.slice(0, head)}\n// … source clipped to the healer context token budget …\n${value.slice(-tail)}`;
+}
+
 function compactHealingEvidence(evidence: HealingEvidencePayload): HealingEvidencePayload {
   const sourceByPath = new Map(evidence.specFileContents.map((source) => [source.specFilePath, source.contents]));
+  const failureCount = Math.max(1, evidence.failedTests.length);
+  const sourceBudget = Math.floor(22_000 / failureCount);
   const compactSpecs: HealingEvidencePayload['specFileContents'] = [];
   for (const specPath of new Set(evidence.failedTests.map((test) => test.specFilePath))) {
     const source = sourceByPath.get(specPath);
     if (!source) continue;
     const testBlocks = evidence.failedTests
       .filter((test) => test.specFilePath === specPath)
-      .map((test) => `// Grounded failing test: ${test.title}\n${extractFailingTestBlock(source, test.title) || '// Could not isolate test block from source.'}`);
-    compactSpecs.push({ specFilePath: specPath, contents: testBlocks.join('\n\n').slice(0, 40_000) });
+      .map((test) => {
+        const block = extractFailingTestBlock(source, test.title) || '// Could not isolate test block from source.';
+        return `// Grounded failing test: ${test.title}\n${clipContext(block, Math.max(0, sourceBudget - test.title.length - 40))}`;
+      });
+    compactSpecs.push({ specFilePath: specPath, contents: testBlocks.join('\n\n') });
   }
 
   const instanceTypes = new Map<string, Set<string>>();
@@ -484,7 +506,7 @@ function compactHealingEvidence(evidence: HealingEvidencePayload): HealingEviden
       /(?:page|pageobject)s?\.(?:tsx?|jsx?)$/i.test(normalizedPath) ||
       /\bclass\s+[A-Za-z_$][\w$]*(?:Page|PageObject)\b/.test(item.contents);
   });
-  const neededMethods = new Set<string>(['constructor']);
+  const neededMethods = new Set<string>();
   for (const spec of compactSpecs) {
     for (const match of spec.contents.matchAll(/\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
       const [variableName, methodName] = [match[1], match[2]];
@@ -494,24 +516,79 @@ function compactHealingEvidence(evidence: HealingEvidencePayload): HealingEviden
     }
   }
 
+  let remainingPomChars = 8_000;
   const compactPages = pageObjectSources.flatMap((item) => {
+    if (remainingPomChars <= 0) return [];
     const classMatch = item.contents.match(/(?:export\s+)?(?:default\s+)?class\s+[A-Za-z_$][^\n{]*\{/);
     const selected = Array.from(neededMethods)
       .map((method) => extractPageObjectMethod(item.contents, method))
       .filter((value): value is string => Boolean(value));
     if (!selected.length) return [];
-    const unique = Array.from(new Set(selected));
-    return [{ filePath: item.filePath, contents: `${classMatch?.[0] || ''}\n${unique.join('\n\n')}\n}`.slice(0, 30_000) }];
+    const prefix = `${item.filePath}\n${classMatch?.[0] || ''}\n`;
+    const methods: string[] = [];
+    for (const method of Array.from(new Set(selected))) {
+      if (remainingPomChars <= 0) break;
+      const snippet = clipContext(method, Math.min(3_000, remainingPomChars));
+      methods.push(snippet);
+      remainingPomChars -= snippet.length;
+    }
+    const contents = `${prefix}${methods.join('\n\n')}\n`;
+    remainingPomChars -= prefix.length;
+    return [{ filePath: item.filePath, contents }];
   });
 
-  return {
+  const errorBudget = Math.floor(5_000 / failureCount);
+  const stackBudget = Math.floor(3_000 / failureCount);
+  const compactFailures = evidence.failedTests.map((test) => ({
+    ...test,
+    error: clipContext(String(test.error || ''), errorBudget),
+    stack: clipContext(compactStack(test.stack), stackBudget),
+  }));
+  const relevantPaths = Array.from(new Set([
+    ...evidence.failedTests.map((test) => test.specFilePath),
+    ...compactPages.map((item) => item.filePath),
+  ])).filter((item) => evidence.allowedSourceFiles.includes(item));
+  const compact: HealingEvidencePayload = {
     batchMetadata: evidence.batchMetadata,
-    failedTests: evidence.failedTests.map((test) => ({ ...test, error: String(test.error || '').slice(0, 8_000), stack: compactStack(test.stack) })),
+    failedTests: compactFailures,
     specFileContents: compactSpecs,
     pageObjectContents: compactPages,
-    // Keep the complete allowlist even though only the relevant source slices are prompted.
-    allowedSourceFiles: evidence.allowedSourceFiles,
+    // Only the failing specs and referenced POM sources are legal patch targets for this prompt.
+    allowedSourceFiles: relevantPaths,
   };
+
+  // Guard against high-overhead JSON/path payloads too; trim optional POM context first, then
+  // source tails, while preserving each failing case's title, metadata and test block header.
+  let serializedLength = JSON.stringify(compact).length;
+  while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET && compact.pageObjectContents.length) {
+    const last = compact.pageObjectContents[compact.pageObjectContents.length - 1];
+    if (last.contents.length <= 100) compact.pageObjectContents.pop();
+    else last.contents = clipContext(last.contents, Math.max(100, last.contents.length - Math.ceil((serializedLength - HEALER_EVIDENCE_CHAR_BUDGET) / 2)));
+    serializedLength = JSON.stringify(compact).length;
+  }
+  while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET && compact.specFileContents.length) {
+    const last = compact.specFileContents[compact.specFileContents.length - 1];
+    if (last.contents.length <= 120) compact.specFileContents.pop();
+    else last.contents = clipContext(last.contents, Math.max(120, last.contents.length - (serializedLength - HEALER_EVIDENCE_CHAR_BUDGET)));
+    serializedLength = JSON.stringify(compact).length;
+  }
+  while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET) {
+    let largest: { index: number; field: 'error' | 'stack'; size: number } | null = null;
+    for (let index = 0; index < compact.failedTests.length; index += 1) {
+      const test = compact.failedTests[index];
+      for (const field of ['error', 'stack'] as const) {
+        const size = test[field].length;
+        if (size > (largest?.size ?? 0)) largest = { index, field, size };
+      }
+    }
+    if (largest === null || largest.size === 0) break;
+    const selected = largest as { index: number; field: 'error' | 'stack'; size: number };
+    const current = compact.failedTests[selected.index][selected.field];
+    const overBy = serializedLength - HEALER_EVIDENCE_CHAR_BUDGET;
+    compact.failedTests[selected.index][selected.field] = clipContext(current, Math.max(0, current.length - overBy - 32));
+    serializedLength = JSON.stringify(compact).length;
+  }
+  return compact;
 }
 
 function normalizeWhitespaceWithOffsets(value: string): { normalized: string; starts: number[]; ends: number[] } {
@@ -1306,17 +1383,35 @@ export class AgentOrchestratorService {
         if (role === 'healer') {
           if (hasHealerFailures) {
             this.reportMissionStage(run, progress, i, role, 'diagnose', 'completed', 'Forensic classification and patch synthesis are complete; application defects remain report-only.');
-            step.output = output;
+            const healingOutput = output as AgentHealingOutput;
+            step.output = healingOutput;
             this.remember(run);
-            this.reportMissionStage(run, progress, i, role, 'patch', 'running', 'Creating a fresh backup before each uniquely grounded patch; assertions and POM boundaries remain guarded.');
-            output = await this.applyHealerCases(
-              output as AgentHealingOutput,
-              healingEvidence!,
-              root,
-              (message, outputStream, stageId) => progress(i, role, 'response', message, { ...(outputStream ? { outputStream } : {}), ...(stageId ? { stageId } : {}) }),
-              (stageId, status, message) => this.reportMissionStage(run, progress, i, role, stageId, status, message),
-              controller.signal
-            );
+            const allApplicationDefects = healingOutput.cases.length > 0 && healingOutput.cases.every((entry) => entry.classification === 'application_defect');
+            if (allApplicationDefects) {
+              healingOutput.cases = healingOutput.cases.map((entry) => ({
+                ...entry,
+                targetFile: '',
+                originalSnippet: '',
+                replacementSnippet: '',
+                codeUpdatedInProject: false,
+                validationStatus: 'NOT_RUN',
+                validationDurationMs: 0,
+                validationLog: 'Application Defect (Test Code Preserved)',
+              }));
+              this.reportMissionStage(run, progress, i, role, 'patch', 'skipped', 'Application Defect (Test Code Preserved) — no test source was patched.');
+              this.reportMissionStage(run, progress, i, role, 'validate', 'skipped', 'Application Defect (Test Code Preserved) — targeted test-code validation was not run.');
+              output = healingOutput;
+            } else {
+              this.reportMissionStage(run, progress, i, role, 'patch', 'running', 'Creating a fresh backup before each uniquely grounded patch; assertions and POM boundaries remain guarded.');
+              output = await this.applyHealerCases(
+                healingOutput,
+                healingEvidence!,
+                root,
+                (message, outputStream, stageId) => progress(i, role, 'response', message, { ...(outputStream ? { outputStream } : {}), ...(stageId ? { stageId } : {}) }),
+                (stageId, status, message) => this.reportMissionStage(run, progress, i, role, stageId, status, message),
+                controller.signal
+              );
+            }
           } else {
             this.reportMissionStage(run, progress, i, role, 'patch', 'skipped', 'No failing test requires a source patch.');
             this.reportMissionStage(run, progress, i, role, 'validate', 'skipped', 'Targeted validation was not needed for a green latest batch.');
@@ -1413,18 +1508,19 @@ export class AgentOrchestratorService {
       ? [
           'For healer runs, the canonical output schema below overrides any older schema in the project Markdown contract.',
           'Return exactly one raw JSON object with exactly these top-level keys: batchId, overallVerdict, summary, confidence, cases.',
-          'Each case must include exactly: testTitle, specFile, classification, issueType, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, explanation.',
+          'Each case must include testTitle, specFile, classification, issueType, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, and explanation; also provide subtype, exactEvidence, expectedBehavior, and actualBehavior for the Jira-ready report when the evidence supports them.',
           'Use the exact latest batchId from the grounded evidence, include one case for every failed/timedOut test, and use only evidence file paths.',
-          'An application_defect case must set issueType to null, must not propose a test-code change, and must provide concise evidence in applicationDefectDetails.',
+          'An application_defect case must set issueType to null, leave targetFile/originalSnippet/replacementSnippet empty, and provide concise evidence in applicationDefectDetails plus exactEvidence, expectedBehavior, and actualBehavior.',
           'An automation_script_issue case must choose issueType from stale_locator, strict_mode_collision, timing_sync, navigation_state, or other; use a non-empty uniquely grounded originalSnippet and non-empty replacementSnippet.',
           'Never weaken/delete assertions, add waitForTimeout, or use { force: true }. Keep Page Object changes free of expect/assert; assertions remain in test(...) specs.',
         ]
       : [];
+    const contractForPrompt = meta.role === 'healer' ? clipContext(contract, 8_000) : contract;
     return [
       `You are the "${meta.title}" agent inside Playwright Automation Control Center (PACC).`,
       `Your contract, which is authoritative:`,
       ``,
-      contract,
+      contractForPrompt,
       ``,
       `Rules of engagement:`,
       `- Answer with a single JSON object that matches "Output JSON Schema". No prose outside the JSON.`,
@@ -1452,15 +1548,25 @@ export class AgentOrchestratorService {
     const latestBatchPayload = (meta.role === 'healer' || meta.role === 'triager') && groundedEvidence
       ? `## Grounded latest-batch failure evidence (JSON)\n${JSON.stringify(groundedEvidence, null, 2)}\n`
       : '';
+    const boundedInput = meta.role === 'healer' ? clipContext(String(input || '').trim(), 3_000) : input?.trim();
+    const boundedTargets = targetPaths?.length
+      ? targetPaths.join('\n')
+      : '';
+    const boundedPreviousOutput = previousOutput
+      ? JSON.stringify(previousOutput, null, 2)
+      : '';
+    const boundedProjectContext = meta.role === 'healer'
+      ? clipContext(context.split(/\n\n(?=Target file contents:)/)[0], 2_500)
+      : context;
     return [
       `## Task input`,
-      input?.trim() || '(none provided)',
+      boundedInput || '(none provided)',
       ``,
-      targetPaths?.length ? `## Target files\n${targetPaths.join('\n')}\n` : '',
-      previousOutput ? `## Previous agent output\n${JSON.stringify(previousOutput, null, 2)}\n` : '',
+      boundedTargets ? `## Target files\n${meta.role === 'healer' ? clipContext(boundedTargets, 2_000) : boundedTargets}\n` : '',
+      boundedPreviousOutput ? `## Previous agent output\n${meta.role === 'healer' ? clipContext(boundedPreviousOutput, 2_000) : boundedPreviousOutput}\n` : '',
       latestBatchPayload,
       `## Project context`,
-      context,
+      boundedProjectContext,
       ``,
       `## Output JSON Schema`,
       schema,
@@ -1663,24 +1769,27 @@ export class AgentOrchestratorService {
     }
     if (!Array.isArray(raw.cases)) throw new Error('Healer response cases must be an array.');
 
-    const caseKeys = [
-      'testTitle',
-      'specFile',
-      'classification',
-      'issueType',
-      'rootCause',
-      'applicationDefectDetails',
-      'targetFile',
-      'originalSnippet',
-      'replacementSnippet',
-      'explanation',
-    ].sort();
+    const requiredCaseKeys = [
+      'testTitle', 'specFile', 'classification', 'issueType', 'rootCause', 'applicationDefectDetails',
+      'targetFile', 'originalSnippet', 'replacementSnippet', 'explanation',
+    ];
+    const reportCaseKeys = ['subtype', 'exactEvidence', 'expectedBehavior', 'actualBehavior'];
+    const allowedCaseKeys = new Set([...requiredCaseKeys, ...reportCaseKeys]);
     const cases: AgentHealingCase[] = raw.cases.map((candidate: any, index: number) => {
-      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.keys(candidate).sort().join('|') !== caseKeys.join('|')) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        throw new Error(`Healer case ${index + 1} does not match the strict case schema.`);
+      }
+      const candidateKeys = Object.keys(candidate);
+      if (requiredCaseKeys.some((key) => !candidateKeys.includes(key)) || candidateKeys.some((key) => !allowedCaseKeys.has(key))) {
         throw new Error(`Healer case ${index + 1} does not match the strict case schema.`);
       }
       for (const field of ['testTitle', 'specFile', 'rootCause', 'targetFile', 'originalSnippet', 'replacementSnippet', 'explanation']) {
         if (typeof candidate[field] !== 'string') throw new Error(`Healer case ${index + 1} field ${field} must be a string.`);
+      }
+      for (const field of reportCaseKeys) {
+        if (candidate[field] !== undefined && typeof candidate[field] !== 'string') {
+          throw new Error(`Healer case ${index + 1} field ${field} must be a string when provided.`);
+        }
       }
       if (!['automation_script_issue', 'application_defect'].includes(candidate.classification)) {
         throw new Error(`Healer case ${index + 1} classification is invalid.`);
@@ -1690,22 +1799,48 @@ export class AgentOrchestratorService {
       }
       if (candidate.classification === 'application_defect') {
         if (candidate.issueType !== null) throw new Error(`Application-defect case ${index + 1} must set issueType to null.`);
-        if (candidate.targetFile.trim() || candidate.originalSnippet.trim() || candidate.replacementSnippet.trim()) {
-          throw new Error(`Application-defect case ${index + 1} must not propose a test-code change.`);
-        }
+        // Even a malformed/model-suggested source edit is discarded. Product defects are report-only.
       } else if (typeof candidate.issueType !== 'string' || !HEALER_ISSUE_TYPES.has(candidate.issueType)) {
         throw new Error(`Automation case ${index + 1} issueType is invalid.`);
       }
+
+      const failingTest = evidence.failedTests.find((test) => test.title === candidate.testTitle && test.specFilePath === candidate.specFile);
+      const source = evidence.specFileContents.find((item) => item.specFilePath === candidate.specFile)?.contents || '';
+      const failingBlock = source ? extractFailingTestBlock(source, candidate.testTitle) || source : '';
+      const assertions = failingBlock.split(/\r?\n/).map((line) => line.trim()).filter((line) => /\b(?:expect|assert)\s*\(/.test(line)).slice(0, 8);
+      const exactEvidence = [failingTest?.error, failingTest?.stack].map((value) => String(value || '').trim()).filter(Boolean).join('\n').slice(0, 16_000) || String(candidate.exactEvidence || '').trim().slice(0, 16_000);
+      const applicationDetails = candidate.applicationDefectDetails === null ? '' : String(candidate.applicationDefectDetails || '').trim();
+      const rootCause = String(candidate.rootCause || '').trim();
+      const inferredSubtype = candidate.classification === 'application_defect'
+        ? /\b5\d\d\b|HTTP\s*5\d\d|server error|service unavailable/i.test(`${failingTest?.error || ''} ${applicationDetails}`)
+          ? 'API / service availability'
+          : /\b4\d\d\b|HTTP\s*4\d\d|unauthorized|forbidden|validation response/i.test(`${failingTest?.error || ''} ${applicationDetails}`)
+            ? 'API contract / response'
+            : /render|visible|text|UI state|display/i.test(`${failingTest?.error || ''} ${applicationDetails}`)
+              ? 'Incorrect rendered/product state'
+              : 'Product behavior regression'
+        : String(candidate.issueType || 'other').replace(/_/g, ' ');
+      const expectedBehavior = String(candidate.expectedBehavior || '').trim() || (assertions.length
+        ? `The failing test expects the product to satisfy: ${assertions.join(' ')}\nTest: ${candidate.testTitle}`
+        : `The product should satisfy the behavior asserted by the failing test “${candidate.testTitle}”.`);
+      const actualBehavior = String(candidate.actualBehavior || '').trim() || applicationDetails || String(failingTest?.error || '').trim() || 'The latest execution failed; see the exact evidence and stack trace below.';
+
       return {
         testTitle: candidate.testTitle,
         specFile: candidate.specFile,
         classification: candidate.classification,
         issueType: candidate.issueType,
-        rootCause: candidate.rootCause,
-        applicationDefectDetails: candidate.applicationDefectDetails,
-        targetFile: candidate.targetFile,
-        originalSnippet: candidate.originalSnippet,
-        replacementSnippet: candidate.replacementSnippet,
+        rootCause: rootCause || actualBehavior,
+        applicationDefectDetails: candidate.classification === 'application_defect'
+          ? applicationDetails || actualBehavior
+          : candidate.applicationDefectDetails,
+        subtype: String(candidate.subtype || inferredSubtype).trim().slice(0, 500),
+        exactEvidence,
+        expectedBehavior: expectedBehavior.slice(0, 4_000),
+        actualBehavior: actualBehavior.slice(0, 4_000),
+        targetFile: candidate.classification === 'application_defect' ? '' : candidate.targetFile,
+        originalSnippet: candidate.classification === 'application_defect' ? '' : candidate.originalSnippet,
+        replacementSnippet: candidate.classification === 'application_defect' ? '' : candidate.replacementSnippet,
         explanation: candidate.explanation,
       };
     });
@@ -1725,9 +1860,19 @@ export class AgentOrchestratorService {
     const missingCases = [...requiredCases].filter((key) => !returnedCases.has(key));
     if (missingCases.length) throw new Error(`Healer response omitted ${missingCases.length} failed test case(s) from the latest batch.`);
 
+    const hasApplicationDefect = cases.some((entry) => entry.classification === 'application_defect');
+    const hasAutomationIssue = cases.some((entry) => entry.classification === 'automation_script_issue');
+    const overallVerdict: AgentHealingOutput['overallVerdict'] = hasApplicationDefect && hasAutomationIssue
+      ? 'mixed'
+      : hasApplicationDefect
+        ? 'application_defect'
+        : cases.length
+          ? 'automation_healed'
+          : raw.overallVerdict;
+
     return {
       batchId: expectedBatchId,
-      overallVerdict: raw.overallVerdict,
+      overallVerdict,
       summary: raw.summary.trim(),
       confidence,
       cases,
@@ -1754,6 +1899,9 @@ export class AgentOrchestratorService {
     const fileName = `${timestamp}-${uuidv4().slice(0, 8)}-${path.basename(targetPath)}.bak`;
     const backupPath = assertPathWithinRoot(root, path.join(backupDir, fileName));
     fs.copyFileSync(assertPathWithinRoot(root, targetPath), backupPath, fs.constants.COPYFILE_EXCL);
+    try { artifactRetentionService.pruneProjectBackups(root); } catch (error: any) {
+      console.warn('[Artifact Retention] Could not prune old project backups:', error?.message || error);
+    }
     return backupPath;
   }
 
@@ -1769,17 +1917,22 @@ export class AgentOrchestratorService {
     const specAllowlist = new Set(evidence.specFileContents.map((source) => source.specFilePath));
     const cases = output.cases.map((entry) => ({
       ...entry,
+      ...(entry.classification === 'application_defect' ? { targetFile: '', originalSnippet: '', replacementSnippet: '' } : {}),
       codeUpdatedInProject: false,
       validationStatus: (entry.classification === 'application_defect' ? 'NOT_RUN' : 'NOT_APPLIED') as HealingValidationStatus,
       validationDurationMs: 0,
-      validationLog: '',
+      validationLog: entry.classification === 'application_defect' ? 'Application Defect (Test Code Preserved)' : '',
     }));
     const groups = new Map<string, AgentHealingCase[]>();
 
     for (const entry of cases) {
       if (entry.classification === 'application_defect') {
+        entry.targetFile = '';
+        entry.originalSnippet = '';
+        entry.replacementSnippet = '';
+        entry.codeUpdatedInProject = false;
         entry.validationStatus = 'NOT_RUN';
-        entry.validationLog = entry.applicationDefectDetails || 'Application defects are reported only; test code was not modified.';
+        entry.validationLog = 'Application Defect (Test Code Preserved)';
         continue;
       }
       try {

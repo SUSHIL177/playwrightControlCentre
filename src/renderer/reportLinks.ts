@@ -1,7 +1,7 @@
 /**
  * Archived Playwright HTML reports (one per execution batch) are served by the BACKEND under
  * `/reports/<batchId>/...` — the desktop bridge on :17890, the hosted web instance, or the Vite
- * dev server, which proxies `/reports` to the bridge (see vite.config.ts).
+ * dev server, which proxies `/reports` to the bridge (see vite.config.mts).
  *
  * They must never be opened through a client-side route: every backend that serves this SPA has
  * an "index.html for unknown paths" fallback, so a report URL the backend does not recognise

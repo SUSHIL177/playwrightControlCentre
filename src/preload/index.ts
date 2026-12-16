@@ -5,6 +5,9 @@ import {
   AiConnectionTest,
   AiCredentialStatus,
   AiModelCatalog,
+  AiProfile,
+  AiProfileInput,
+  ArtifactRetentionResult,
   ApplyAllAuditFixesResult,
   ApplyAuditFixRequest,
   ApplyAuditFixResult,
@@ -223,6 +226,12 @@ const controlCenterAPI = {
     ipcRenderer.invoke(IPC.SETTINGS_CLEAR_CREDENTIAL, provider),
   getStorageInfo: (): Promise<{ userDataPath: string; databasePath: string; credentialsPath: string; databaseFile: string }> =>
     ipcRenderer.invoke(IPC.SETTINGS_STORAGE_INFO),
+  listAiProfiles: (): Promise<AiProfile[]> => ipcRenderer.invoke(IPC.SETTINGS_PROFILES_LIST),
+  saveAiProfile: (profile: AiProfileInput): Promise<AiProfile> => ipcRenderer.invoke(IPC.SETTINGS_PROFILE_SAVE, profile),
+  activateAiProfile: (profileId: string): Promise<AppSettings> => ipcRenderer.invoke(IPC.SETTINGS_PROFILE_ACTIVATE, profileId),
+  deleteAiProfile: (profileId: string): Promise<AiProfile[]> => ipcRenderer.invoke(IPC.SETTINGS_PROFILE_DELETE, profileId),
+  testAiProfile: (profileId: string): Promise<AiConnectionTest> => ipcRenderer.invoke(IPC.SETTINGS_PROFILE_TEST, profileId),
+  cleanOldArtifacts: (): Promise<ArtifactRetentionResult> => ipcRenderer.invoke(IPC.SETTINGS_CLEAN_ARTIFACTS),
 };
 
 contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

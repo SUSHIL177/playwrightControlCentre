@@ -14,6 +14,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
+import { ResizableZoomablePanel } from '../components/ResizableZoomablePanel';
 import {
   FlowApplyResult,
   FlowChangeType,
@@ -247,11 +248,13 @@ export const FlowImpactBuilderPage: React.FC<FlowImpactBuilderPageProps> = ({
       )}
 
       {/* ── 1. impact analysis ── */}
-      <section className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-sky-400" />
-          <h2 className="text-sm font-bold text-white">1 · Deterministic impact analysis</h2>
-        </div>
+      <ResizableZoomablePanel
+        panelId="flow-impact-analysis"
+        title={<span className="flex items-center gap-2"><Layers className="w-4 h-4 text-sky-400" />1 · Deterministic impact analysis</span>}
+        defaultHeight={520}
+        minHeight={280}
+        bodyClassName="p-5 space-y-4"
+      >
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-3">
           <label className="text-[11px] text-slate-400 space-y-1">
@@ -407,15 +410,17 @@ export const FlowImpactBuilderPage: React.FC<FlowImpactBuilderPageProps> = ({
             </div>
           </div>
         )}
-      </section>
+      </ResizableZoomablePanel>
 
       {/* ── 2. step builder ── */}
-      <section className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Wand2 className="w-4 h-4 text-emerald-400" />
-          <h2 className="text-sm font-bold text-white">2 · Structured step builder</h2>
-          <span className="text-[10px] text-slate-500">no code, no prompts — every row maps to one deterministic statement</span>
-        </div>
+      <ResizableZoomablePanel
+        panelId="flow-step-builder"
+        title={<span className="flex items-center gap-2"><Wand2 className="w-4 h-4 text-emerald-400" />2 · Structured step builder</span>}
+        subtitle="No code, no prompts — every row maps to one deterministic statement"
+        defaultHeight={650}
+        minHeight={320}
+        bodyClassName="p-5 space-y-4"
+      >
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
           <label className="text-[11px] text-slate-400 space-y-1">
@@ -622,28 +627,28 @@ export const FlowImpactBuilderPage: React.FC<FlowImpactBuilderPageProps> = ({
             {generating ? 'Generating…' : mode === 'new_script' ? 'Generate POM + Spec' : 'Generate Update Diff'}
           </button>
         </div>
-      </section>
+      </ResizableZoomablePanel>
 
       {/* ── 3. generated files ── */}
       {result && (
-        <section className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <FileCode2 className="w-4 h-4 text-amber-400" />
-              <h2 className="text-sm font-bold text-white">3 · Review &amp; apply</h2>
-              <span className="text-[10px] text-slate-500">
-                class <span className="text-sky-300 font-mono">{result.pageObjectClass}</span>
-              </span>
-            </div>
+        <ResizableZoomablePanel
+          panelId="flow-generated-files"
+          title={<span className="flex items-center gap-2"><FileCode2 className="w-4 h-4 text-amber-400" />3 · Review &amp; apply</span>}
+          subtitle={<span>Page object class <code className="font-mono text-sky-300">{result.pageObjectClass}</code></span>}
+          defaultHeight={620}
+          minHeight={280}
+          bodyClassName="p-5 space-y-4"
+          toolbar={(
             <button
               onClick={apply}
               disabled={applying || result.files.length === 0}
-              className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-2"
+              className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[10px] font-semibold flex items-center gap-2"
             >
-              {applying ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-              Apply Changes to Project
+              {applying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+              Apply Changes
             </button>
-          </div>
+          )}
+        >
 
           {result.warnings.length > 0 && (
             <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/40 text-amber-300 text-[11px] space-y-0.5">
@@ -733,7 +738,7 @@ export const FlowImpactBuilderPage: React.FC<FlowImpactBuilderPageProps> = ({
             <code className="font-mono text-slate-400">.pw-control-center-backups/</code>
             (manifest included) — instant rollback from disk.
           </p>
-        </section>
+        </ResizableZoomablePanel>
       )}
     </div>
   );

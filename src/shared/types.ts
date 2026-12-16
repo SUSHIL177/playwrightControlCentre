@@ -319,17 +319,55 @@ export interface AppSettings {
   defaultWorkers: number;
   defaultRetries: number;
   reportRetentionDays: number;
+  /** Keep this many recent execution artifacts, healer reports, and backup snapshots. */
+  artifactRetentionCount: number;
   flakyMinRuns: number;
   theme: 'dark' | 'light';
   /** Per-attempt budget for configured LLM requests; retryable failures get one more attempt. */
   aiTimeoutMs: number;
   ai: AIProviderSettings;
+  /** Active saved profile. Empty/absent is accepted for older renderer payloads. */
+  activeAiProfileId?: string;
   /**
    * Mirror of `ai.baseUrl` kept at the top level for API compatibility.
    * `SettingsService` always derives it from `ai.baseUrl` on read and folds it back on write,
    * so the two can never disagree — `ai.baseUrl` is the single source of truth.
    */
   aiBaseUrl?: string;
+}
+
+/** Safe saved-profile view. Raw API keys are never returned by any profile RPC. */
+export interface AiProfile {
+  id: string;
+  name: string;
+  provider: AIProviderId;
+  model: string;
+  baseUrl: string;
+  active: boolean;
+  fallback: boolean;
+  hasApiKey: boolean;
+  maskedKeyHint: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Profile write contract; `apiKey` is accepted only on input and is never echoed back. */
+export interface AiProfileInput {
+  id?: string;
+  name: string;
+  provider: AIProviderId | string;
+  model: string;
+  baseUrl?: string;
+  apiKey?: string;
+  fallback?: boolean;
+}
+
+export interface ArtifactRetentionResult {
+  retentionCount: number;
+  deletedExecutionDirectories: number;
+  deletedHealingReports: number;
+  deletedBackupSnapshots: number;
+  errors: string[];
 }
 
 export interface GitImportRequest {
@@ -812,6 +850,11 @@ export interface AgentHealingCase {
   issueType: HealerIssueType;
   rootCause: string;
   applicationDefectDetails: string | null;
+  /** Optional Jira fields from the classifier, enriched with exact run evidence server-side. */
+  subtype?: string;
+  exactEvidence?: string;
+  expectedBehavior?: string;
+  actualBehavior?: string;
   targetFile: string;
   originalSnippet: string;
   replacementSnippet: string;

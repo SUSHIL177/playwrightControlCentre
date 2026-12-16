@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /**
  * The Electron window loads this dev server (http://localhost:5173) while the desktop bridge
@@ -9,21 +10,23 @@ import path from 'path';
  * there, otherwise Vite's SPA fallback answers those URLs with index.html and a report link
  * silently re-opens the Control Center.
  */
+const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_TARGET = process.env.PACC_BRIDGE_URL || 'http://127.0.0.1:17890';
-const bridged = (path: string) => ({ [path]: { target: BRIDGE_TARGET, changeOrigin: false } });
+const bridged = (route: string) => ({ [route]: { target: BRIDGE_TARGET, changeOrigin: false } });
 
 export default defineConfig({
   plugins: [react()],
   base: './',
   resolve: {
     alias: {
-      '@shared': path.resolve(__dirname, 'src/shared'),
-      '@renderer': path.resolve(__dirname, 'src/renderer'),
+      '@shared': path.resolve(PROJECT_ROOT, 'src/shared'),
+      '@renderer': path.resolve(PROJECT_ROOT, 'src/renderer'),
     },
   },
   server: {
     port: 5173,
     strictPort: true,
+    allowedHosts: ['.e2b.app'],
     proxy: {
       ...bridged('/api'),
       ...bridged('/reports'),
@@ -34,5 +37,16 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('react-dom') || id.includes('react/')) return 'vendor-react';
+          return 'vendor-misc';
+        },
+      },
+    },
   },
 });

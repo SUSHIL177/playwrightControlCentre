@@ -79,6 +79,12 @@ export const IPC = {
   SETTINGS_CLEAR_CREDENTIAL: 'settings:clear-credential',
   /** Where settings/credentials are persisted (userData paths). */
   SETTINGS_STORAGE_INFO: 'settings:storage-info',
+  SETTINGS_PROFILES_LIST: 'settings:profiles-list',
+  SETTINGS_PROFILE_SAVE: 'settings:profile-save',
+  SETTINGS_PROFILE_ACTIVATE: 'settings:profile-activate',
+  SETTINGS_PROFILE_DELETE: 'settings:profile-delete',
+  SETTINGS_PROFILE_TEST: 'settings:profile-test',
+  SETTINGS_CLEAN_ARTIFACTS: 'settings:clean-artifacts',
   SETTINGS_HAS_GIT_TOKEN: 'settings:has-git-token',
 
   // Deterministic Flow & Impact Studio (zero AI)
