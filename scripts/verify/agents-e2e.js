@@ -45,6 +45,26 @@ const listZipEntries = (filePath) => {
   if (!names.length) throw new Error('Healing report bundle is not a readable ZIP archive.');
   return names;
 };
+const readZipEntry = (filePath, wantedName) => {
+  const archive = fs.readFileSync(filePath);
+  let offset = 0;
+  while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+    const method = archive.readUInt16LE(offset + 8);
+    const compressedSize = archive.readUInt32LE(offset + 18);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLength + extraLength;
+    const dataEnd = dataStart + compressedSize;
+    const name = archive.subarray(nameStart, nameStart + nameLength).toString('utf8');
+    if (name === wantedName) {
+      const data = archive.subarray(dataStart, dataEnd);
+      return method === 8 ? zlib.inflateRawSync(data) : data;
+    }
+    offset = dataEnd;
+  }
+  return null;
+};
 
 (async () => {
   const { initDb, getDb } = require(`${root}/main/database/db.js`);
@@ -221,32 +241,38 @@ const listZipEntries = (filePath) => {
           const begin = userMessage.indexOf(marker);
           const end = userMessage.indexOf('\n## Project context', begin + marker.length);
           const evidence = JSON.parse(userMessage.slice(begin + marker.length, end));
-          const failed = evidence.failedTests[0];
-          const source = evidence.specFileContents.find((file) => file.specFilePath === failed.specFilePath);
-          const isApplicationDefect = /application defect/i.test(failed.title);
-          const originalSnippet = source.contents.includes('await cart.goToCheckout();')
-            ? 'await cart.goToCheckout();'
-            : source.contents.split('\n').find((line) => line.includes('goToCheckout'))?.trim() || '';
-          const proposedOriginalSnippet = evidence.batchMetadata.id === 'RUN-NEW3'
-            ? originalSnippet.replace('await ', 'await   ')
-            : originalSnippet;
-          return streamReply({
-            batchId: evidence.batchMetadata.id,
-            overallVerdict: isApplicationDefect ? 'application_defect' : 'automation_healed',
-            summary: isApplicationDefect ? 'The latest failure is a product defect, not an automation issue.' : 'Replaced the grounded checkout action and validated the affected spec.',
-            confidence: 0.95,
-            cases: [{
+          const cases = evidence.failedTests.map((failed) => {
+            const source = evidence.specFileContents.find((file) => file.specFilePath === failed.specFilePath);
+            const isApplicationDefect = /application defect/i.test(failed.title);
+            const originalSnippet = source?.contents.includes('await cart.goToCheckout();')
+              ? 'await cart.goToCheckout();'
+              : source?.contents.split('\n').find((line) => line.includes('goToCheckout'))?.trim() || '';
+            const proposedOriginalSnippet = evidence.batchMetadata.id === 'RUN-NEW3'
+              ? originalSnippet.replace('await ', 'await   ')
+              : originalSnippet;
+            return {
               testTitle: failed.title,
               specFile: failed.specFilePath,
               classification: isApplicationDefect ? 'application_defect' : 'automation_script_issue',
               issueType: isApplicationDefect ? null : 'stale_locator',
               rootCause: isApplicationDefect ? 'The payment service returned a product-side 503.' : 'The checkout action uses a stale automation step.',
               applicationDefectDetails: isApplicationDefect ? 'The application returned HTTP 503 for checkout.' : null,
-              targetFile: isApplicationDefect ? '' : failed.specFilePath,
-              originalSnippet: isApplicationDefect ? '' : proposedOriginalSnippet,
-              replacementSnippet: isApplicationDefect ? '' : `${proposedOriginalSnippet} // healer-validated`,
+              // Simulate a model that violates the report-only rule. The server must discard these
+              // edit fields for product defects before they can reach the patch/validation pipeline.
+              targetFile: failed.specFilePath,
+              originalSnippet: proposedOriginalSnippet,
+              replacementSnippet: `${proposedOriginalSnippet} // ${isApplicationDefect ? 'model-suggested unsafe edit' : 'healer-validated'}`,
               explanation: isApplicationDefect ? 'Escalate the application failure; test code remains unchanged.' : 'Updated the failing automation action without removing assertions.',
-            }],
+            };
+          });
+          const hasApplicationDefect = cases.some((entry) => entry.classification === 'application_defect');
+          const hasAutomationIssue = cases.some((entry) => entry.classification === 'automation_script_issue');
+          return streamReply({
+            batchId: evidence.batchMetadata.id,
+            overallVerdict: hasApplicationDefect && hasAutomationIssue ? 'mixed' : hasApplicationDefect ? 'application_defect' : 'automation_healed',
+            summary: hasApplicationDefect ? 'The latest batch includes a product defect requiring product follow-up.' : 'Replaced the grounded checkout action and validated the affected spec.',
+            confidence: 0.95,
+            cases,
           });
         }
         if (req.url.startsWith('/reviewer')) {
@@ -403,7 +429,40 @@ const listZipEntries = (filePath) => {
   const applicationDefectHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest checkout outage' }, () => {});
   const applicationDefectCase = applicationDefectHeal.steps[0].output?.cases?.[0] || {};
   const validationCountAfterDefect = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
-  check('application defects remain prominent and never edit or validate test code', applicationDefectCase.classification === 'application_defect' && applicationDefectCase.validationStatus === 'NOT_RUN' && applicationDefectCase.codeUpdatedInProject === false && /HTTP 503/.test(applicationDefectCase.applicationDefectDetails || '') && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeApplicationDefect && validationCountAfterDefect === validationCountBeforeDefect);
+  check('application defects remain prominent and never edit or validate test code', applicationDefectCase.classification === 'application_defect' && applicationDefectCase.validationStatus === 'NOT_RUN' && applicationDefectCase.codeUpdatedInProject === false && /HTTP 503/.test(applicationDefectCase.applicationDefectDetails || '') && applicationDefectCase.targetFile === '' && applicationDefectCase.originalSnippet === '' && applicationDefectCase.replacementSnippet === '' && applicationDefectHeal.steps[0].output?.overallVerdict === 'application_defect' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeApplicationDefect && validationCountAfterDefect === validationCountBeforeDefect);
+  check('application defect output includes Jira-ready subtype, exact run evidence, and expected/actual behavior', /API \/ service availability/i.test(applicationDefectCase.subtype || '') && /Checkout API returned 503/.test(applicationDefectCase.exactEvidence || '') && /expects the product to satisfy|toHaveURL/.test(applicationDefectCase.expectedBehavior || '') && /HTTP 503/.test(applicationDefectCase.actualBehavior || ''));
+  const applicationDefectPdfPath = path.join(process.env.PACC_DATA_DIR, 'healing-reports', applicationDefectHeal.runId, applicationDefectHeal.steps[0].output.reportArtifacts.pdfFileName);
+  const applicationDefectPdfText = fs.readFileSync(applicationDefectPdfPath).toString('latin1');
+  check('application-defect PDF exports a Jira-ready defect summary', applicationDefectPdfText.includes('JIRA-READY DEFECT SUMMARY') && applicationDefectPdfText.includes('API / service availability') && applicationDefectPdfText.includes('Exact evidence from latest run:') && applicationDefectPdfText.includes('Expected behavior:') && applicationDefectPdfText.includes('Actual behavior:'));
+  const applicationDefectBundlePath = path.join(process.env.PACC_DATA_DIR, 'healing-reports', applicationDefectHeal.runId, applicationDefectHeal.steps[0].output.reportArtifacts.bundleFileName);
+  const jiraMarkdown = readZipEntry(applicationDefectBundlePath, 'jira-ready-defects.md')?.toString('utf8') || '';
+  check('healer ZIP contains copy/paste Jira Markdown with latest-run evidence and no test-code patch', jiraMarkdown.includes('# Jira-ready application defect summary') && jiraMarkdown.includes('API / service availability') && jiraMarkdown.includes('Checkout API returned 503') && jiraMarkdown.includes('Expected behavior') && jiraMarkdown.includes('Actual behavior') && jiraMarkdown.includes('Application Defect (Test Code Preserved)'));
+
+  // Oversized diagnostics must be clipped before they are sent to a provider, without dropping
+  // the failing case identity or the latest-batch error excerpt.
+  const hugeError = `Checkout API returned 503. ${'gateway error detail '.repeat(7000)}`;
+  const hugeStack = ['Error: checkout response unavailable', ...Array.from({ length: 2_000 }, (_, index) => `    at CartPage.frame${index} (pages/CartPage.ts:${index + 1}:1)`)].join('\n');
+  insBatch.run('RUN-NEW5', 'p1', 'latest oversized diagnostics', 'full', 'staging', '["chromium"]', null, 'failed', 1, 0, 1, 0, 0, 0, '2026-11-24T10:00:00.000Z', '2026-11-24T10:02:00.000Z', 120000, '', '');
+  insTestResult.run('tr-new5', 'RUN-NEW5', 'p1', 'giant-error', 'application defect: oversized checkout evidence', 'Cart > oversized checkout evidence', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, hugeError, hugeStack, null, null, null, '2026-11-24T10:01:00.000Z');
+  llmRequests.length = 0;
+  const boundedEvidenceHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest large checkout failure' }, () => {});
+  const boundedRequest = llmRequests.find((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('Grounded latest-batch failure evidence')));
+  const boundedPrompt = boundedRequest?.body?.messages?.find((message) => message.role === 'user')?.content || '';
+  check('healer prompt token budget bounds oversized error/stack payloads while retaining the latest case', boundedPrompt.length > 0 && boundedPrompt.length < 30_000 && boundedPrompt.includes('application defect: oversized checkout evidence') && boundedPrompt.includes('Checkout API returned 503') && boundedEvidenceHeal.steps[0].output?.batchId === 'RUN-NEW5');
+
+  // A mixed batch must patch/validate only its automation case and keep product cases report-only.
+  process.env.PACC_FAKE_NPX_EXIT_CODE = '0';
+  insBatch.run('RUN-NEW6', 'p1', 'latest mixed checkout failures', 'full', 'staging', '["chromium"]', null, 'failed', 2, 0, 2, 0, 0, 0, '2026-11-25T10:00:00.000Z', '2026-11-25T10:02:00.000Z', 120000, '', '');
+  insTestResult.run('tr-new6-auto', 'RUN-NEW6', 'p1', 'cart-auto', 'current checkout', 'Cart > current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 1620, 0, 'Timeout waiting for the Checkout button.', forensicStack, null, null, null, '2026-11-25T10:01:00.000Z');
+  insTestResult.run('tr-new6-app', 'RUN-NEW6', 'p1', 'payment-outage', 'application defect: payment outage', 'Cart > payment outage', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, 'Checkout API returned 503.', 'at CartPage.open (pages/CartPage.ts:12:5)', null, null, null, '2026-11-25T10:01:01.000Z');
+  const validationCountBeforeMixed = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
+  const mixedHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal the latest mixed checkout failures' }, () => {});
+  const mixedOutput = mixedHeal.steps[0].output || {};
+  const mixedAppCase = mixedOutput.cases?.find((entry) => entry.classification === 'application_defect') || {};
+  const mixedAutomationCase = mixedOutput.cases?.find((entry) => entry.classification === 'automation_script_issue') || {};
+  const validationCountAfterMixed = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
+  check('mixed healer verdict is derived from both classifications', mixedOutput.overallVerdict === 'mixed' && mixedOutput.cases?.length === 2);
+  check('mixed application-defect case remains report-only while automation is validated', mixedAppCase.validationStatus === 'NOT_RUN' && mixedAppCase.codeUpdatedInProject === false && mixedAppCase.targetFile === '' && mixedAutomationCase.validationStatus === 'PASSED' && mixedAutomationCase.codeUpdatedInProject === true && validationCountAfterMixed === validationCountBeforeMixed + 1);
 
   // Reasoning-only replies must survive the agent JSON parser.
   settingsService.saveSettings({ ...settingsService.getSettings(), ai: { ...settingsService.getSettings().ai, baseUrl: `${gwBase.replace(/\/v1$/, '')}/reasoning/v1` } });

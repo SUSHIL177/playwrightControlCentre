@@ -10,13 +10,20 @@ import {
   Save,
   ShieldCheck,
   Trash2,
+  Pencil,
+  Plus,
+  Star,
+  Zap,
 } from 'lucide-react';
 import {
   AIProviderId,
   AiConnectionTest,
   AiCredentialStatus,
   AiModelCatalog,
+  AiProfile,
+  AiProfileInput,
   AppSettings,
+  ArtifactRetentionResult,
   FlakyTestMetric,
   ProjectConfig,
   ScheduleConfig,
@@ -28,6 +35,16 @@ interface StorageInfo {
   databasePath: string;
   credentialsPath: string;
   databaseFile: string;
+}
+
+interface AiProfileDraft {
+  id?: string;
+  name: string;
+  provider: AIProviderId;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  fallback: boolean;
 }
 import { formatMinutes } from '@shared/format';
 import {
@@ -307,6 +324,13 @@ export const SettingsPage: React.FC = () => {
   const [testResult, setTestResult] = useState<AiConnectionTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [profiles, setProfiles] = useState<AiProfile[]>([]);
+  const [profileDraft, setProfileDraft] = useState<AiProfileDraft | null>(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileTestingId, setProfileTestingId] = useState<string | null>(null);
+  const [profileTestResults, setProfileTestResults] = useState<Record<string, AiConnectionTest>>({});
+  const [cleaningArtifacts, setCleaningArtifacts] = useState(false);
+  const [retentionResult, setRetentionResult] = useState<ArtifactRetentionResult | null>(null);
 
   const provider = settings?.ai.provider ?? 'heuristic_offline';
   const providerId = provider as AIProviderId;
@@ -332,6 +356,11 @@ export const SettingsPage: React.FC = () => {
       .getStorageInfo()
       .then((info) => !cancelled && setStorage(info))
       .catch(() => undefined);
+    if (typeof window.pwControlCenter?.listAiProfiles === 'function') {
+      window.pwControlCenter.listAiProfiles()
+        .then((items) => !cancelled && setProfiles(items))
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
@@ -352,6 +381,16 @@ export const SettingsPage: React.FC = () => {
       return status;
     } catch {
       return null;
+    }
+  };
+
+  const refreshProfiles = async () => {
+    try {
+      const next = await window.pwControlCenter.listAiProfiles();
+      setProfiles(next);
+      return next;
+    } catch {
+      return [] as AiProfile[];
     }
   };
 
@@ -440,6 +479,7 @@ export const SettingsPage: React.FC = () => {
     const updated = await window.pwControlCenter.saveSettings(settings);
     setSettings(updated);
     await refreshCredential(updated.ai.provider);
+    await refreshProfiles();
     setToast(
       storedKey
         ? 'Settings saved · API key encrypted and stored for this provider.'
@@ -469,11 +509,121 @@ export const SettingsPage: React.FC = () => {
     try {
       const status = await window.pwControlCenter.clearCredential(settings.ai.provider);
       setCredential(status);
+      await refreshProfiles();
       setToast('Stored API key deleted for this provider.');
     } catch (err: any) {
       setActionError(err?.message || 'Could not remove the stored key.');
     } finally {
       setClearingCredential(false);
+    }
+  };
+
+  const beginNewProfile = () => setProfileDraft({
+    name: 'New AI profile',
+    provider: settings.ai.provider,
+    model: settings.ai.model,
+    baseUrl: settings.ai.baseUrl,
+    apiKey: '',
+    fallback: false,
+  });
+
+  const editProfile = (profile: AiProfile) => setProfileDraft({
+    id: profile.id,
+    name: profile.name,
+    provider: profile.provider,
+    model: profile.model,
+    baseUrl: profile.baseUrl,
+    apiKey: '',
+    fallback: profile.fallback,
+  });
+
+  const saveProfileDraft = async () => {
+    if (!profileDraft) return;
+    setProfileSaving(true);
+    setActionError(null);
+    try {
+      const request: AiProfileInput = {
+        ...(profileDraft.id ? { id: profileDraft.id } : {}),
+        name: profileDraft.name,
+        provider: profileDraft.provider,
+        model: profileDraft.model,
+        baseUrl: profileDraft.baseUrl,
+        apiKey: profileDraft.apiKey,
+        fallback: profileDraft.fallback,
+      };
+      const saved = await window.pwControlCenter.saveAiProfile(request);
+      setProfileDraft(null);
+      await refreshProfiles();
+      if (saved.active) {
+        const updated = await window.pwControlCenter.getSettings();
+        setSettings(updated);
+        await refreshCredential(updated.ai.provider);
+      }
+      setToast(`AI profile “${saved.name}” saved. Its API key is encrypted separately.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not save this AI profile.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const activateProfile = async (profile: AiProfile) => {
+    setActionError(null);
+    try {
+      const updated = await window.pwControlCenter.activateAiProfile(profile.id);
+      setSettings(updated);
+      await refreshCredential(updated.ai.provider);
+      await refreshProfiles();
+      setTestResult(null);
+      setToast(`Activated AI profile “${profile.name}”.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not activate this AI profile.');
+    }
+  };
+
+  const testProfile = async (profile: AiProfile) => {
+    setProfileTestingId(profile.id);
+    setActionError(null);
+    try {
+      const result = await window.pwControlCenter.testAiProfile(profile.id);
+      setProfileTestResults((previous) => ({ ...previous, [profile.id]: result }));
+    } catch (err: any) {
+      setActionError(err?.message || `Could not test ${profile.name}.`);
+    } finally {
+      setProfileTestingId(null);
+    }
+  };
+
+  const deleteProfile = async (profile: AiProfile) => {
+    if (typeof window.confirm === 'function' && !window.confirm(`Delete AI profile “${profile.name}”? Its saved key will be removed.`)) return;
+    setActionError(null);
+    try {
+      const next = await window.pwControlCenter.deleteAiProfile(profile.id);
+      setProfiles(next);
+      const updated = await window.pwControlCenter.getSettings();
+      setSettings(updated);
+      await refreshCredential(updated.ai.provider);
+      setToast(`Deleted AI profile “${profile.name}”.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not delete this AI profile.');
+    }
+  };
+
+  const cleanArtifacts = async () => {
+    setCleaningArtifacts(true);
+    setActionError(null);
+    try {
+      const updated = await window.pwControlCenter.saveSettings(settings);
+      setSettings(updated);
+      await refreshProfiles();
+      const result = await window.pwControlCenter.cleanOldArtifacts();
+      setRetentionResult(result);
+      const deleted = result.deletedExecutionDirectories + result.deletedHealingReports + result.deletedBackupSnapshots;
+      setToast(`Cleaned ${deleted} old artifact/backup item(s); retained the newest ${result.retentionCount} per category.`);
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not clean old artifacts.');
+    } finally {
+      setCleaningArtifacts(false);
     }
   };
 
@@ -498,6 +648,104 @@ export const SettingsPage: React.FC = () => {
           <CheckCircle2 className="w-4 h-4" /> {toast}
         </div>
       )}
+
+      <section className="bg-pw-panel border border-indigo-500/30 rounded-xl p-5 space-y-4 text-xs" data-testid="ai-profile-manager">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-indigo-200">Saved AI Profiles</h2>
+            <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-slate-400">
+              Keep independent provider, model, endpoint, and encrypted key settings. One profile can be marked as the
+              automatic fallback for HTTP 429/503 responses; only a masked key hint is shown here.
+            </p>
+          </div>
+          <button type="button" onClick={beginNewProfile} data-testid="ai-profile-new" className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-[11px] font-semibold text-white hover:bg-indigo-500">
+            <Plus className="h-3.5 w-3.5" /> New profile
+          </button>
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border border-pw-border">
+          <table className="w-full min-w-[760px] border-collapse text-left">
+            <thead className="bg-black/35 text-[9px] uppercase tracking-wider text-slate-500">
+              <tr>
+                <th className="px-3 py-2">Profile</th><th className="px-3 py-2">Provider / Model</th><th className="px-3 py-2">Endpoint</th>
+                <th className="px-3 py-2">Status</th><th className="px-3 py-2">Key hint</th><th className="px-3 py-2">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-pw-border/70">
+              {profiles.map((profile) => (
+                <React.Fragment key={profile.id}>
+                  <tr className="align-top text-[10px] text-slate-300">
+                    <td className="px-3 py-2.5 font-semibold text-white">{profile.name}</td>
+                    <td className="px-3 py-2.5"><div>{AI_PROVIDER_LABELS[profile.provider]}</div><code className="text-[9px] text-sky-200">{profile.model}</code></td>
+                    <td className="max-w-[180px] truncate px-3 py-2.5 font-mono text-[9px] text-slate-500" title={profile.baseUrl}>{profile.baseUrl || 'Provider default'}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        {profile.active && <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">ACTIVE</span>}
+                        {profile.fallback && <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-amber-200">FALLBACK</span>}
+                        {!profile.active && !profile.fallback && <span className="text-slate-600">Saved</span>}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[9px] text-slate-400">{profile.hasApiKey ? profile.maskedKeyHint : profile.provider === 'ollama' ? 'Local · no key' : 'No key stored'}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap gap-1">
+                        <button type="button" onClick={() => void activateProfile(profile)} disabled={profile.active} data-testid={`ai-profile-use-${profile.id}`} className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-semibold text-emerald-200 disabled:opacity-45">
+                          <Zap className="h-3 w-3" /> {profile.active ? 'Active' : 'Use'}
+                        </button>
+                        <button type="button" onClick={() => void testProfile(profile)} disabled={profileTestingId !== null} data-testid={`ai-profile-test-${profile.id}`} className="rounded border border-pw-border bg-slate-800 px-2 py-1 text-slate-200 disabled:opacity-45">
+                          {profileTestingId === profile.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Test'}
+                        </button>
+                        <button type="button" onClick={() => editProfile(profile)} aria-label={`Edit ${profile.name}`} data-testid={`ai-profile-edit-${profile.id}`} className="rounded border border-pw-border bg-slate-800 p-1 text-slate-300 hover:text-white"><Pencil className="h-3 w-3" /></button>
+                        <button type="button" onClick={() => void deleteProfile(profile)} aria-label={`Delete ${profile.name}`} data-testid={`ai-profile-delete-${profile.id}`} className="rounded border border-rose-500/25 bg-rose-500/10 p-1 text-rose-200 hover:bg-rose-500/20"><Trash2 className="h-3 w-3" /></button>
+                      </div>
+                    </td>
+                  </tr>
+                  {profileTestResults[profile.id] && (
+                    <tr><td colSpan={6} className={`px-3 py-2 text-[10px] ${profileTestResults[profile.id].ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {profileTestResults[profile.id].ok ? 'Connection OK' : 'Connection failed'} · {profileTestResults[profile.id].provider}/{profileTestResults[profile.id].resolvedModel || profileTestResults[profile.id].model} · {profileTestResults[profile.id].message}
+                    </td></tr>
+                  )}
+                </React.Fragment>
+              ))}
+              {profiles.length === 0 && <tr><td colSpan={6} className="px-3 py-5 text-center text-slate-500">No saved profiles yet. Create one to get started.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+
+        {profileDraft && (
+          <div className="space-y-3 rounded-lg border border-indigo-500/25 bg-indigo-950/15 p-4" data-testid="ai-profile-editor">
+            <div className="flex items-center justify-between gap-2"><h3 className="font-semibold text-white">{profileDraft.id ? 'Edit profile' : 'Create profile'}</h3><span className="text-[9px] text-slate-500">API keys are encrypted in credentials.enc.json</span></div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="space-y-1 text-slate-400">Profile name
+                <input value={profileDraft.name} onChange={(event) => setProfileDraft((draft) => draft ? { ...draft, name: event.target.value } : draft)} maxLength={80} data-testid="ai-profile-name" className="w-full rounded border border-pw-border bg-pw-navy px-3 py-2 text-white" />
+              </label>
+              <label className="space-y-1 text-slate-400">Provider
+                <select value={profileDraft.provider} onChange={(event) => { const nextProvider = event.target.value as AIProviderId; setProfileDraft((draft) => draft ? { ...draft, provider: nextProvider, model: DEFAULT_AI_MODELS[nextProvider], baseUrl: DEFAULT_AI_BASE_URLS[nextProvider] } : draft); }} data-testid="ai-profile-provider" className="w-full rounded border border-pw-border bg-pw-navy px-3 py-2 text-white">
+                  {(['gemini', 'openai-compatible', 'ollama', 'heuristic_offline'] as AIProviderId[]).map((id) => <option key={id} value={id}>{AI_PROVIDER_LABELS[id]}</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-slate-400">Model
+                <input value={profileDraft.model} onChange={(event) => setProfileDraft((draft) => draft ? { ...draft, model: event.target.value } : draft)} data-testid="ai-profile-model" className="w-full rounded border border-pw-border bg-pw-navy px-3 py-2 font-mono text-white" />
+              </label>
+              <label className="space-y-1 text-slate-400">Base URL
+                <input value={profileDraft.baseUrl} onChange={(event) => setProfileDraft((draft) => draft ? { ...draft, baseUrl: event.target.value } : draft)} placeholder="Provider default" data-testid="ai-profile-base-url" className="w-full rounded border border-pw-border bg-pw-navy px-3 py-2 font-mono text-white" />
+              </label>
+              <label className="space-y-1 text-slate-400 md:col-span-2">API key {profileDraft.id && <span className="text-slate-600">(leave blank to keep the existing key; changing providers requires a new key)</span>}
+                <input type="password" autoComplete="new-password" value={profileDraft.apiKey} onChange={(event) => setProfileDraft((draft) => draft ? { ...draft, apiKey: event.target.value } : draft)} placeholder="Paste key for this profile" data-testid="ai-profile-key" className="w-full rounded border border-pw-border bg-pw-navy px-3 py-2 text-white" />
+              </label>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[10px] text-amber-200">
+              <input type="checkbox" checked={profileDraft.fallback} onChange={(event) => setProfileDraft((draft) => draft ? { ...draft, fallback: event.target.checked } : draft)} data-testid="ai-profile-fallback" className="rounded border-slate-600" />
+              Use as automatic fallback after one retry for HTTP 429/503
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => void saveProfileDraft()} disabled={profileSaving} data-testid="ai-profile-save" className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">
+                {profileSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} Save profile
+              </button>
+              <button type="button" onClick={() => setProfileDraft(null)} disabled={profileSaving} className="rounded-lg border border-pw-border px-3 py-2 text-slate-300">Cancel</button>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-4 text-xs">
         <h2 className="text-sm font-semibold text-sky-400">AI Failure Intelligence &amp; Self-Healing Provider</h2>
@@ -843,6 +1091,28 @@ export const SettingsPage: React.FC = () => {
           {storage?.userDataPath ? ` (userData: ${storage.userDataPath}).` : '.'}
         </p>
       </div>
+
+      <section className="bg-pw-panel border border-pw-border rounded-xl p-5 space-y-3 text-xs" data-testid="artifact-retention-settings">
+        <div>
+          <h2 className="text-sm font-semibold text-sky-200">Artifact &amp; Backup Retention</h2>
+          <p className="mt-1 text-[10px] leading-relaxed text-slate-500">New execution reports and healer bundles are pruned automatically. Backup snapshots are retained per imported project; this action also cleans existing old items.</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="space-y-1 text-slate-300">Keep newest items per category
+            <input type="number" min={1} max={2000} step={1} value={settings.artifactRetentionCount ?? 50} onChange={(event) => {
+              const value = Number(event.target.value);
+              setSettings((previous) => previous ? { ...previous, artifactRetentionCount: Math.max(1, Math.min(2000, Number.isFinite(value) ? Math.floor(value) : 50)) } : previous);
+            }} data-testid="artifact-retention-count" className="block w-44 rounded border border-pw-border bg-pw-navy px-3 py-2 text-white" />
+          </label>
+          <button type="button" onClick={() => void cleanArtifacts()} disabled={cleaningArtifacts} data-testid="clean-old-artifacts" className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 font-semibold text-white hover:bg-rose-500 disabled:opacity-50">
+            {cleaningArtifacts ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Clean Old Artifacts
+          </button>
+        </div>
+        {retentionResult && <div className="rounded border border-emerald-500/25 bg-emerald-500/10 p-2 text-[10px] text-emerald-200" data-testid="artifact-clean-result">
+          Removed {retentionResult.deletedExecutionDirectories} execution folder(s), {retentionResult.deletedHealingReports} healing report(s), and {retentionResult.deletedBackupSnapshots} backup snapshot(s). Kept the newest {retentionResult.retentionCount} per category.
+          {retentionResult.errors.length > 0 && <div className="mt-1 text-amber-200">Some items could not be cleaned: {retentionResult.errors.join(' · ')}</div>}
+        </div>}
+      </section>
     </div>
   );
 };

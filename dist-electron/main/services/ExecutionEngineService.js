@@ -18,6 +18,7 @@ const effectiveConfig_1 = require("./effectiveConfig");
 const RunHealthService_1 = require("./RunHealthService");
 const SettingsService_1 = require("./SettingsService");
 const FailureIntelligenceService_1 = require("./FailureIntelligenceService");
+const ArtifactRetentionService_1 = require("./ArtifactRetentionService");
 const ANSI_STRIP = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 /** Ceiling for the automatic post-run failure analysis — past this the analysis keeps running in the background. */
 const AUTO_ANALYZE_TIMEOUT_MS = 60_000;
@@ -372,6 +373,12 @@ class ExecutionEngineService {
                 browsers,
                 tag: options.tag,
             });
+            try {
+                ArtifactRetentionService_1.artifactRetentionService.pruneExecutionArtifacts();
+            }
+            catch (error) {
+                console.warn('[Artifact Retention] Could not prune old execution artifacts:', error?.message || error);
+            }
             emitLog('system', `\n[Control Center] Execution ${executionId} completed: ${completedBatch.passed} passed, ${completedBatch.failed} failed, ${completedBatch.skipped} skipped (${(completedBatch.durationMs / 60000).toFixed(1)} min).\n`);
             // ── Automatic post-run failure analysis ──────────────────────────────
             // Classify failed/timed-out tests BEFORE broadcasting completion so the

@@ -137,5 +137,11 @@ const controlCenterAPI = {
     getCredentialStatus: (provider) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_CREDENTIAL_STATUS, provider),
     clearCredential: (provider) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_CLEAR_CREDENTIAL, provider),
     getStorageInfo: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_STORAGE_INFO),
+    listAiProfiles: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_PROFILES_LIST),
+    saveAiProfile: (profile) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_PROFILE_SAVE, profile),
+    activateAiProfile: (profileId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_PROFILE_ACTIVATE, profileId),
+    deleteAiProfile: (profileId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_PROFILE_DELETE, profileId),
+    testAiProfile: (profileId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_PROFILE_TEST, profileId),
+    cleanOldArtifacts: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.SETTINGS_CLEAN_ARTIFACTS),
 };
 electron_1.contextBridge.exposeInMainWorld('pwControlCenter', controlCenterAPI);

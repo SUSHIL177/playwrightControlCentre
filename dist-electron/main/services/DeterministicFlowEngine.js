@@ -8,6 +8,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const db_1 = require("../database/db");
 const changeApplier_1 = require("./changeApplier");
+const ArtifactRetentionService_1 = require("./ArtifactRetentionService");
 /**
  * Deterministic Flow Impact Analyzer & POM Script Builder.
  *
@@ -828,6 +829,12 @@ class DeterministicFlowEngine {
                 proposedCode: f.proposedCode,
                 edits: f.edits,
             })));
+            try {
+                ArtifactRetentionService_1.artifactRetentionService.pruneProjectBackups(root);
+            }
+            catch (error) {
+                console.warn('[Artifact Retention] Could not prune old project backups:', error?.message || error);
+            }
             return {
                 ok: true,
                 message: `Applied ${outcome.appliedFiles.length} file(s) — backups in ${outcome.backupDir}`,

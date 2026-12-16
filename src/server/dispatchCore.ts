@@ -397,6 +397,18 @@ export function createDispatch(services: DispatchServices, hooks: DispatchHooks)
         return settingsService.clearCredential(args[0]);
       case 'getStorageInfo':
         return settingsService.getStorageInfo();
+      case 'listAiProfiles':
+        return settingsService.listAiProfiles();
+      case 'saveAiProfile':
+        return settingsService.saveAiProfile(args[0]);
+      case 'activateAiProfile':
+        return settingsService.activateAiProfile(args[0]);
+      case 'deleteAiProfile':
+        return settingsService.deleteAiProfile(args[0]);
+      case 'testAiProfile':
+        return settingsService.testAiProfile(args[0]);
+      case 'cleanOldArtifacts':
+        return settingsService.cleanOldArtifacts();
       default:
         throw new Error(`Unknown RPC method: ${method}`);
     }

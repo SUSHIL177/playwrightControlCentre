@@ -16,18 +16,22 @@ import { Sidebar } from './components/Sidebar';
 import { TeamPage } from './pages/TeamPage';
 import { fetchCapabilities, DESKTOP_CAPS, type WebCapabilities } from './webMode';
 import { LiveTerminalPanel } from './components/LiveTerminalPanel';
+import { AiProfileSwitcher } from './components/AiProfileSwitcher';
 import { DashboardPage } from './pages/DashboardPage';
-import { ProjectConfigPage } from './pages/ProjectConfigPage';
 import { TestExplorerPage } from './pages/TestExplorerPage';
-import { FailureAndHealingPage } from './pages/FailureAndHealingPage';
-import { ExecutionCenterPage } from './pages/ExecutionAndReportsPages';
 import { ReportsCenterPage } from './pages/ReportsCenterPage';
 import { ExecutionHistoryPage } from './pages/ExecutionHistoryPage';
 import { ArtifactsPage } from './pages/ArtifactsPage';
-import { FlakyAndPerformancePage, SchedulerPage, SettingsPage } from './pages/IntelligenceAndSchedulerPages';
-import { FrameworkAuditPage } from './pages/FrameworkAuditPage';
-import { FlowImpactBuilderPage } from './pages/FlowImpactBuilderPage';
-import { AgentHubPage } from './pages/AgentHubPage';
+
+const ProjectConfigPage = React.lazy(() => import('./pages/ProjectConfigPage').then(({ ProjectConfigPage }) => ({ default: ProjectConfigPage })));
+const FailureAndHealingPage = React.lazy(() => import('./pages/FailureAndHealingPage').then(({ FailureAndHealingPage }) => ({ default: FailureAndHealingPage })));
+const ExecutionCenterPage = React.lazy(() => import('./pages/ExecutionAndReportsPages').then(({ ExecutionCenterPage }) => ({ default: ExecutionCenterPage })));
+const FlakyAndPerformancePage = React.lazy(() => import('./pages/IntelligenceAndSchedulerPages').then(({ FlakyAndPerformancePage }) => ({ default: FlakyAndPerformancePage })));
+const SchedulerPage = React.lazy(() => import('./pages/IntelligenceAndSchedulerPages').then(({ SchedulerPage }) => ({ default: SchedulerPage })));
+const SettingsPage = React.lazy(() => import('./pages/IntelligenceAndSchedulerPages').then(({ SettingsPage }) => ({ default: SettingsPage })));
+const FrameworkAuditPage = React.lazy(() => import('./pages/FrameworkAuditPage').then(({ FrameworkAuditPage }) => ({ default: FrameworkAuditPage })));
+const FlowImpactBuilderPage = React.lazy(() => import('./pages/FlowImpactBuilderPage').then(({ FlowImpactBuilderPage }) => ({ default: FlowImpactBuilderPage })));
+const AgentHubPage = React.lazy(() => import('./pages/AgentHubPage').then(({ AgentHubPage }) => ({ default: AgentHubPage })));
 
 async function safeInvoke<T>(label: string, promise: Promise<T>, fallback: T): Promise<T> {
   try {
@@ -317,6 +321,7 @@ export default function App() {
             <span className="px-2.5 py-1 rounded bg-slate-800 text-sky-300 font-mono whitespace-nowrap">
               Reports: {batches.length}
             </span>
+            <AiProfileSwitcher compact />
             <span
               className={`px-2.5 py-1 rounded font-semibold ${
                 isRunning ? 'bg-emerald-500/20 text-emerald-300 animate-pulse' : 'bg-slate-800 text-slate-400'
@@ -363,6 +368,7 @@ export default function App() {
         )}
 
         <main className="flex-1 overflow-y-auto">
+          <React.Suspense fallback={<div className="flex min-h-[50vh] items-center justify-center p-6 text-xs text-slate-400" role="status" aria-live="polite">Loading page…</div>}>
           {route === 'dashboard' && (
             <DashboardPage
               project={activeProject}
@@ -540,6 +546,7 @@ export default function App() {
 
           {route === 'settings' && <SettingsPage />}
           {route === 'team' && <TeamPage />}
+          </React.Suspense>
         </main>
 
         {route !== 'terminal' && (

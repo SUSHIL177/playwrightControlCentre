@@ -22,14 +22,16 @@ const tenant_1 = require("../platform/tenant");
 class PersistentSqliteDB {
     rawDb;
     filePath;
-    inTransaction = false;
+    transactionDepth = 0;
+    savepointSequence = 0;
+    flushSequence = 0;
     constructor(rawDb, filePath) {
         this.rawDb = rawDb;
         this.filePath = filePath;
     }
     exec(sql) {
         this.rawDb.exec(sql);
-        if (!this.inTransaction)
+        if (this.transactionDepth === 0)
             this.flush();
     }
     prepare(sql) {
@@ -43,7 +45,7 @@ class PersistentSqliteDB {
                 finally {
                     stmt.free();
                 }
-                if (!this.inTransaction)
+                if (this.transactionDepth === 0)
                     this.flush();
             },
             get: (...params) => {
@@ -77,29 +79,63 @@ class PersistentSqliteDB {
     }
     transaction(fn) {
         return (...args) => {
-            this.inTransaction = true;
-            this.rawDb.exec('BEGIN TRANSACTION;');
+            // Reject declared async callbacks before they can execute their first write. A generic
+            // thenable is also checked below and rolled back; callers must complete I/O before opening
+            // a transaction because sql.js transactions are deliberately synchronous.
+            if (fn.constructor?.name === 'AsyncFunction') {
+                throw new Error('PersistentSqliteDB transactions must be synchronous.');
+            }
+            // sql.js runs synchronously on the main event loop, so writes cannot interleave inside
+            // this callback. SAVEPOINTs make nested service transactions safe instead of accidentally
+            // committing or rolling back their caller's work.
+            const outermost = this.transactionDepth === 0;
+            const savepoint = `pacc_nested_${++this.savepointSequence}`;
+            this.rawDb.exec(outermost ? 'BEGIN IMMEDIATE;' : `SAVEPOINT ${savepoint};`);
+            this.transactionDepth += 1;
             try {
                 const result = fn(...args);
-                this.rawDb.exec('COMMIT;');
-                this.inTransaction = false;
-                this.flush();
+                if (result && typeof result.then === 'function') {
+                    throw new Error('PersistentSqliteDB transactions must be synchronous.');
+                }
+                this.transactionDepth -= 1;
+                this.rawDb.exec(outermost ? 'COMMIT;' : `RELEASE SAVEPOINT ${savepoint};`);
+                if (outermost)
+                    this.flush();
                 return result;
             }
             catch (err) {
-                this.rawDb.exec('ROLLBACK;');
-                this.inTransaction = false;
+                this.transactionDepth = Math.max(0, this.transactionDepth - 1);
+                try {
+                    if (outermost)
+                        this.rawDb.exec('ROLLBACK;');
+                    else
+                        this.rawDb.exec(`ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint};`);
+                }
+                catch (rollbackError) {
+                    console.error('[SQLite Rollback Error]:', rollbackError);
+                }
                 throw err;
             }
         };
     }
     flush() {
+        let temporaryPath = '';
         try {
             (0, pathSecurity_1.ensureDirSync)(path_1.default.dirname(this.filePath));
             const exported = this.rawDb.export();
-            fs_1.default.writeFileSync(this.filePath, Buffer.from(exported));
+            // Replace the database atomically so two same-process writes or a crash during a flush
+            // cannot leave a partially-written SQLite image on disk.
+            temporaryPath = `${this.filePath}.${process.pid}.${++this.flushSequence}.tmp`;
+            fs_1.default.writeFileSync(temporaryPath, Buffer.from(exported), { mode: 0o600 });
+            fs_1.default.renameSync(temporaryPath, this.filePath);
         }
         catch (err) {
+            if (temporaryPath) {
+                try {
+                    fs_1.default.unlinkSync(temporaryPath);
+                }
+                catch { /* best effort */ }
+            }
             console.error('[SQLite Flush Error]:', err);
         }
     }
@@ -107,19 +143,45 @@ class PersistentSqliteDB {
 exports.PersistentSqliteDB = PersistentSqliteDB;
 let dbInstance = null;
 const userDatabases = new Map();
+const databasesByPath = new Map();
+const openingDatabasesByPath = new Map();
+const userDatabasePaths = new Map();
+function databaseCacheKey(filePath) {
+    const resolved = path_1.default.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 async function openDatabase(filePath, migrate = true) {
-    const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
-    const SQL = await (0, sql_js_1.default)({
-        locateFile: () => wasmPath,
-    });
-    (0, pathSecurity_1.ensureDirSync)(path_1.default.dirname(filePath));
-    const existingBytes = fs_1.default.existsSync(filePath) ? fs_1.default.readFileSync(filePath) : undefined;
-    const rawDb = existingBytes ? new SQL.Database(existingBytes) : new SQL.Database();
-    const db = new PersistentSqliteDB(rawDb, filePath);
-    db.exec('PRAGMA foreign_keys = ON;');
-    if (migrate)
-        runMigrations(db);
-    return db;
+    const cacheKey = databaseCacheKey(filePath);
+    const cached = databasesByPath.get(cacheKey);
+    if (cached)
+        return cached;
+    const pending = openingDatabasesByPath.get(cacheKey);
+    if (pending)
+        return pending;
+    // sql.js initialization is async. Cache the in-flight open by canonical path so concurrent
+    // requests cannot load two stale in-memory snapshots of one file and overwrite each other.
+    const opening = (async () => {
+        const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+        const SQL = await (0, sql_js_1.default)({ locateFile: () => wasmPath });
+        const resolvedPath = path_1.default.resolve(filePath);
+        (0, pathSecurity_1.ensureDirSync)(path_1.default.dirname(resolvedPath));
+        const existingBytes = fs_1.default.existsSync(resolvedPath) ? fs_1.default.readFileSync(resolvedPath) : undefined;
+        const rawDb = existingBytes ? new SQL.Database(existingBytes) : new SQL.Database();
+        const db = new PersistentSqliteDB(rawDb, resolvedPath);
+        db.exec('PRAGMA foreign_keys = ON;');
+        if (migrate)
+            runMigrations(db);
+        databasesByPath.set(cacheKey, db);
+        return db;
+    })();
+    openingDatabasesByPath.set(cacheKey, opening);
+    try {
+        return await opening;
+    }
+    finally {
+        if (openingDatabasesByPath.get(cacheKey) === opening)
+            openingDatabasesByPath.delete(cacheKey);
+    }
 }
 /** Canonical database file name (inside `<userData>/data/`). */
 exports.DB_FILE_NAME = 'control-center.db';
@@ -184,6 +246,7 @@ async function openUserDatabase(tenantRoot, userId) {
     }
     const db = await openDatabase(dbPath);
     userDatabases.set(userId, db);
+    userDatabasePaths.set(userId, databaseCacheKey(dbPath));
     return db;
 }
 /** Hub database (web mode accounts/sessions). Shares the same migration runner minus app tables. */
@@ -193,14 +256,19 @@ async function openRawDatabase(filePath) {
 /** Drop a tenant's cached database handle (used when an account is deleted). */
 function closeUserDatabase(userId) {
     const cached = userDatabases.get(userId);
+    const cacheKey = userDatabasePaths.get(userId);
+    userDatabases.delete(userId);
+    userDatabasePaths.delete(userId);
     if (cached) {
-        userDatabases.delete(userId);
         try {
             cached.flush();
         }
         catch {
             /* best effort — the file is being wiped anyway */
         }
+        const stillReferenced = cacheKey && Array.from(userDatabasePaths.values()).includes(cacheKey);
+        if (cacheKey && !stillReferenced && databasesByPath.get(cacheKey) === cached)
+            databasesByPath.delete(cacheKey);
     }
 }
 function getLatestBatchRow(db, projectId) {
@@ -386,6 +454,21 @@ function runMigrations(db) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS ai_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      base_url TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 0,
+      is_fallback INTEGER NOT NULL DEFAULT 0,
+      masked_key_hint TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_profiles_active ON ai_profiles(is_active);
+    CREATE INDEX IF NOT EXISTS idx_ai_profiles_fallback ON ai_profiles(is_fallback);
 
     CREATE TABLE IF NOT EXISTS framework_audits (
       project_id TEXT PRIMARY KEY,

@@ -132,7 +132,7 @@ async function main() {
   );
 
   console.log('\n[3] Vite dev server proxies backend routes');
-  const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
+  const viteConfig = fs.readFileSync(path.join(ROOT, 'vite.config.mts'), 'utf8');
   for (const route of ['/api', '/reports', '/artifacts-file', '/healthz']) {
     check(`proxy for ${route}`, viteConfig.includes(`bridged('${route}')`));
   }

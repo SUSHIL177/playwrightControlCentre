@@ -42,6 +42,7 @@ import {
   ProjectConfig,
 } from '@shared/types';
 import { AI_PROVIDER_LABELS, canonicalAiProvider } from '@shared/aiProviders';
+import { AiProfileSwitcher } from '../components/AiProfileSwitcher';
 
 interface AgentHubPageProps {
   project: ProjectConfig | null;
@@ -177,7 +178,7 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
             const updated = entry.codeUpdatedInProject === true && entry.validationStatus === 'PASSED';
             const rolledBack = entry.validationStatus === 'FAILED_ROLLED_BACK';
             const badge = defect
-              ? 'Application Defect Highlighted'
+              ? 'Application Defect (Test Code Preserved)'
               : updated
               ? 'Automation Healed & Updated'
               : rolledBack
@@ -195,7 +196,7 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
               : rolledBack
               ? `Rolled Back · validation failed in ${((entry.validationDurationMs || 0) / 1000).toFixed(2)}s`
               : defect
-              ? 'Not run — application defect; test code was not modified'
+              ? 'Not run — Application Defect (Test Code Preserved)'
               : 'Not validated — patch was not applied';
             return (
               <article key={`${entry.specFile}-${entry.testTitle}-${index}`} className="rounded-lg border border-pw-border bg-black/25 p-3 space-y-2" data-testid="healing-case">
@@ -218,8 +219,17 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
                 )}
                 <p className="text-[10px] text-slate-300"><span className="text-slate-500">Root cause:</span> {entry.rootCause}</p>
                 {defect ? (
-                  <div className="rounded border border-rose-500/35 bg-rose-950/25 p-2 text-[10px] text-rose-200" data-testid="healing-application-defect">
-                    <strong>Application defect — no test code changed.</strong> {entry.applicationDefectDetails || entry.rootCause}
+                  <div className="space-y-2 rounded border border-rose-500/35 bg-rose-950/25 p-2 text-[10px] text-rose-200" data-testid="healing-application-defect">
+                    <p><strong>Application Defect (Test Code Preserved).</strong> {entry.applicationDefectDetails || entry.rootCause}</p>
+                    {entry.subtype && <p><span className="font-semibold text-rose-100">Subtype:</span> {entry.subtype}</p>}
+                    {entry.expectedBehavior && <p><span className="font-semibold text-rose-100">Expected behavior:</span> {entry.expectedBehavior}</p>}
+                    {entry.actualBehavior && <p><span className="font-semibold text-rose-100">Actual behavior:</span> {entry.actualBehavior}</p>}
+                    {entry.exactEvidence && (
+                      <details className="rounded border border-rose-500/25 bg-black/25 p-2" data-testid="healing-exact-evidence">
+                        <summary className="cursor-pointer font-semibold text-rose-100">Exact evidence from latest run</summary>
+                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[9px] text-slate-200">{entry.exactEvidence}</pre>
+                      </details>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -402,7 +412,7 @@ const AgentMissionControl: React.FC<AgentMissionControlProps> = ({
 
       {defects.length > 0 && (
         <div className="rounded-lg border border-rose-500/45 bg-rose-950/30 p-3 space-y-1" data-testid="agent-mission-application-defects">
-          <div className="flex items-center gap-2 text-[11px] font-bold text-rose-200"><AlertTriangle className="w-4 h-4" /> Application-defect alert · no test code changed</div>
+          <div className="flex items-center gap-2 text-[11px] font-bold text-rose-200"><AlertTriangle className="w-4 h-4" /> Application Defect (Test Code Preserved)</div>
           {defects.map((entry) => <div key={`${entry.specFile}-${entry.testTitle}`} className="text-[10px] text-rose-100">{entry.testTitle}: {entry.applicationDefectDetails || entry.rootCause}</div>)}
         </div>
       )}
@@ -808,6 +818,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
             <ShieldCheck className="w-3.5 h-3.5" />
             {state?.llmAvailable ? 'Provider configured' : 'Offline deterministic mode'}
           </span>
+          <AiProfileSwitcher compact onActivated={() => { void load(); }} />
           <button
             onClick={load}
             title="Reload contracts and runs"

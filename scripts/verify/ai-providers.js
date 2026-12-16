@@ -61,6 +61,14 @@ function startGateway() {
           res.end(JSON.stringify(payload));
         };
 
+        if (req.url.startsWith('/profile-active/')) {
+          const count = (retryCounts.get(req.url) || 0) + 1;
+          retryCounts.set(req.url, count);
+          return json(429, { error: { message: 'primary profile remains overloaded' } });
+        }
+        if (req.url.startsWith('/profile-fallback/')) {
+          return json(200, { model: 'fallback-served-model', choices: [{ message: { content: `fallback-${parsed.model}` }, finish_reason: 'stop' }] });
+        }
         if (/^\/retry-(429|502|503)\//.test(req.url)) {
           const status = Number(req.url.match(/^\/retry-(429|502|503)\//)?.[1]);
           const count = (retryCounts.get(req.url) || 0) + 1;
@@ -153,9 +161,57 @@ function startGateway() {
   const { server, port } = await startGateway();
   const base = `http://127.0.0.1:${port}`;
 
-  const { initDb, getDb, DB_FILE_NAME } = require(`${root}/main/database/db.js`);
+  const { initDb, getDb, DB_FILE_NAME, openUserDatabase, openRawDatabase, closeUserDatabase } = require(`${root}/main/database/db.js`);
   await initDb();
   const db = getDb();
+  db.exec('CREATE TABLE IF NOT EXISTS pacc_transaction_probe (value TEXT NOT NULL); DELETE FROM pacc_transaction_probe;');
+  const outerTransaction = db.transaction(() => {
+    db.prepare('INSERT INTO pacc_transaction_probe(value) VALUES (?)').run('outer-before');
+    try {
+      db.transaction(() => {
+        db.prepare('INSERT INTO pacc_transaction_probe(value) VALUES (?)').run('inner-rolled-back');
+        throw new Error('force nested savepoint rollback');
+      })();
+    } catch { /* outer transaction continues after the nested savepoint is rolled back */ }
+    db.prepare('INSERT INTO pacc_transaction_probe(value) VALUES (?)').run('outer-after');
+  });
+  outerTransaction();
+  const nestedRows = db.prepare('SELECT value FROM pacc_transaction_probe ORDER BY rowid').all().map((row) => row.value);
+  check('nested SQLite transactions use savepoints without rolling back their outer caller', nestedRows.join(',') === 'outer-before,outer-after');
+  const outerRollback = db.transaction(() => {
+    db.prepare('INSERT INTO pacc_transaction_probe(value) VALUES (?)').run('outer-rolled-back');
+    throw new Error('force outer rollback');
+  });
+  try { outerRollback(); } catch { /* expected */ }
+  check('SQLite outer rollback removes writes atomically', !db.prepare('SELECT value FROM pacc_transaction_probe WHERE value = ?').get('outer-rolled-back'));
+  let asyncTransactionRan = false;
+  try {
+    db.transaction(async () => {
+      asyncTransactionRan = true;
+      db.prepare('INSERT INTO pacc_transaction_probe(value) VALUES (?)').run('async-should-not-run');
+    })();
+  } catch (error) {
+    check('SQLite rejects async transactions before their callback can execute', !asyncTransactionRan && /must be synchronous/i.test(String(error.message || error)) && !db.prepare('SELECT value FROM pacc_transaction_probe WHERE value = ?').get('async-should-not-run'));
+  }
+
+  const tenantRoot = path.join(WORK, 'tenant-concurrency');
+  const [tenantDbA, tenantDbB] = await Promise.all([
+    openUserDatabase(tenantRoot, 'tenant-same'),
+    openUserDatabase(tenantRoot, 'tenant-same'),
+  ]);
+  check('concurrent opens for one tenant share one in-memory SQLite handle', tenantDbA === tenantDbB);
+  const tenantDbAlias = await openUserDatabase(tenantRoot, 'tenant-alias');
+  check('canonical-path caching shares a handle across tenant aliases for the same file', tenantDbAlias === tenantDbA);
+  tenantDbA.exec('CREATE TABLE IF NOT EXISTS concurrent_probe (value TEXT NOT NULL);');
+  tenantDbA.prepare('INSERT INTO concurrent_probe(value) VALUES (?)').run('persisted once');
+  closeUserDatabase('tenant-same');
+  const stillSharedDb = await openRawDatabase(path.join(tenantRoot, 'data', DB_FILE_NAME));
+  check('closing one tenant alias does not evict a database handle still used by another alias', stillSharedDb === tenantDbA);
+  closeUserDatabase('tenant-alias');
+  const tenantDbReopened = await openUserDatabase(tenantRoot, 'tenant-same');
+  check('closing/reopening a tenant database reloads the last atomic disk image', tenantDbReopened !== tenantDbA && tenantDbReopened.prepare('SELECT value FROM concurrent_probe').get()?.value === 'persisted once');
+  closeUserDatabase('tenant-same');
+
   const { SettingsService } = require(`${root}/main/services/SettingsService.js`);
   const { testAiConnection, chatCompletion, AI_CONNECTION_PROBE_MAX_TOKENS } = require(`${root}/main/services/AiProviderClient.js`);
   const { resolveAiEndpoint, chatCompletionsUrl, AI_PROVIDER_LABELS, AI_BASE_URL_PRESETS, CURATED_GEMINI_MODELS, ollamaTagsUrl } =
@@ -225,6 +281,7 @@ function startGateway() {
   const credRaw = fs.readFileSync(credentialsPath, 'utf-8');
   check('the raw key is never written in plaintext', !credRaw.includes('sk-or-v1-0123456789abcdef89ab'));
   check('the credential file is encrypted (cipher + scheme recorded)', /"cipher":/.test(credRaw) && /"scheme":/.test(credRaw));
+  check('credential files are owner-only on POSIX hosts', process.platform === 'win32' || (fs.statSync(credentialsPath).mode & 0o777) === 0o600);
 
   const status = settingsService.getCredentialStatus('openai-compatible');
   check('getCredentialStatus reports a stored key', status.hasKey === true);
@@ -241,6 +298,20 @@ function startGateway() {
   const removed = settingsService.clearCredential('openai-compatible');
   check('clearCredential removes the stored key', removed.hasKey === false && !fs.readFileSync(credentialsPath, 'utf-8').includes('sk-or-v1-0123456789abcdef89ab'));
   settingsService.saveApiKey('sk-local-test-key', 'openai-compatible'); // restore for the probes below
+  const profileBeforeProviderChange = settingsService.getSettings();
+  const oldProfileId = profileBeforeProviderChange.activeAiProfileId;
+  const geminiSettings = settingsService.saveSettings({
+    ...profileBeforeProviderChange,
+    aiBaseUrl: '',
+    ai: { ...profileBeforeProviderChange.ai, provider: 'gemini', model: 'gemini-2.5-flash', baseUrl: '', endpoint: '' },
+  });
+  check('global provider changes create a new saved profile without reusing the old provider key', geminiSettings.activeAiProfileId !== oldProfileId && geminiSettings.ai.provider === 'gemini' && geminiSettings.ai.apiKeyConfigured === false && settingsService.getApiKey('gemini') === null);
+  const restoredOpenAiSettings = settingsService.saveSettings({
+    ...geminiSettings,
+    aiBaseUrl: `${base}/v1`,
+    ai: { ...geminiSettings.ai, provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/v1`, endpoint: `${base}/v1` },
+  });
+  check('switching back restores a profile bound to the destination provider only', restoredOpenAiSettings.ai.provider === 'openai-compatible' && restoredOpenAiSettings.activeAiProfileId !== geminiSettings.activeAiProfileId && settingsService.getApiKey('openai-compatible') === 'sk-local-test-key');
 
   /* ── 4. connection probe against the local gateway ────────────────────── */
   settingsService.saveSettings(withAi({ provider: 'openai-compatible', model: 'openrouter/free', baseUrl: `${base}/v1` }));
@@ -345,7 +416,47 @@ function startGateway() {
   const unreachable = await settingsService.listProviderModels('openai-compatible', 'http://127.0.0.1:1/v1');
   check('an unreachable gateway degrades to a curated catalogue with a warning', unreachable.fallback === true && Boolean(unreachable.warning) && unreachable.models.length > 0);
 
-  /* ── 10. storage info ─────────────────────────────────────────────────── */
+  /* ── 10. named encrypted profiles and one-shot provider fallback ──────── */
+  const primary = settingsService.saveAiProfile({
+    name: 'Primary overloaded', provider: 'openai-compatible', model: 'profile-primary-model',
+    baseUrl: `${base}/profile-active/v1`, apiKey: 'sk-primary-profile-secret',
+  });
+  settingsService.activateAiProfile(primary.id);
+  const fallback = settingsService.saveAiProfile({
+    name: 'Backup gateway', provider: 'openai-compatible', model: 'profile-backup-model',
+    baseUrl: `${base}/profile-fallback/v1`, apiKey: 'sk-fallback-profile-secret', fallback: true,
+  });
+  const profiles = settingsService.listAiProfiles();
+  const profileCredentialFile = fs.readFileSync(credentialsPath, 'utf8');
+  check('saved profiles have stable names, active/fallback roles, and masked-only renderer data', profiles.some((profile) => profile.id === primary.id && profile.active && profile.hasApiKey) && profiles.some((profile) => profile.id === fallback.id && profile.fallback && profile.hasApiKey) && !JSON.stringify(profiles).includes('sk-primary-profile-secret') && !JSON.stringify(profiles).includes('sk-fallback-profile-secret'));
+  check('profile credentials are encrypted at rest and absent from the profile metadata database', !profileCredentialFile.includes('sk-primary-profile-secret') && !profileCredentialFile.includes('sk-fallback-profile-secret') && !JSON.stringify(db.prepare('SELECT * FROM ai_profiles').all()).includes('sk-primary-profile-secret') && !JSON.stringify(db.prepare('SELECT * FROM ai_profiles').all()).includes('sk-fallback-profile-secret'));
+  check('the active profile supplies its own key and the configured fallback is resolved separately', settingsService.getSettings().activeAiProfileId === primary.id && settingsService.getApiKey('openai-compatible') === 'sk-primary-profile-secret' && settingsService.getFallbackAiProfile(primary.id)?.id === fallback.id && settingsService.getFallbackAiProfile(primary.id)?.apiKey === 'sk-fallback-profile-secret');
+
+  retryCounts.clear();
+  requests.length = 0;
+  const fallbackRetries = [];
+  const fallbackResult = await llm.callConfiguredLlm({ userPrompt: 'use the saved fallback', onRetry: (detail) => fallbackRetries.push(detail) });
+  const activePath = '/profile-active/v1/chat/completions';
+  const fallbackPath = '/profile-fallback/v1/chat/completions';
+  const activeCalls = requests.filter((request) => request.url === activePath);
+  const fallbackCalls = requests.filter((request) => request.url === fallbackPath);
+  check('HTTP 429 retries the active profile once, then calls the saved fallback exactly once', fallbackResult.text === 'fallback-profile-backup-model' && fallbackResult.model === 'profile-backup-model' && retryCounts.get(activePath) === 2 && activeCalls.length === 2 && fallbackCalls.length === 1 && fallbackRetries.length === 2);
+  check('fallback routing uses the independent encrypted key and records the fallback model', activeCalls.every((request) => request.authorization === 'Bearer sk-primary-profile-secret') && fallbackCalls[0]?.authorization === 'Bearer sk-fallback-profile-secret' && fallbackResult.resolvedModel === 'fallback-served-model');
+
+  const changedProvider = settingsService.saveAiProfile({
+    id: fallback.id, name: fallback.name, provider: 'gemini', model: 'gemini-2.5-flash', baseUrl: '', fallback: true,
+  });
+  check('editing a profile to a different provider never reuses that profile’s old API key', changedProvider.hasApiKey === false && settingsService.getFallbackAiProfile(primary.id)?.apiKey === null);
+  const afterActiveDelete = settingsService.deleteAiProfile(primary.id);
+  check('deleting the active saved profile activates the configured fallback', afterActiveDelete.some((profile) => profile.id === fallback.id && profile.active));
+  for (const profile of afterActiveDelete.filter((item) => item.id !== fallback.id)) settingsService.deleteAiProfile(profile.id);
+  const onlyFallback = settingsService.listAiProfiles();
+  check('the final-profile deletion fixture contains one saved profile', onlyFallback.length === 1 && onlyFallback[0].id === fallback.id && onlyFallback[0].active);
+  const afterLastDelete = settingsService.deleteAiProfile(fallback.id);
+  const activeProfileRows = db.prepare('SELECT id FROM ai_profiles WHERE is_active = 1').all();
+  check('deleting the last saved profile creates exactly one active replacement', afterLastDelete.length === 1 && activeProfileRows.length === 1 && afterLastDelete[0].id === activeProfileRows[0].id);
+
+  /* ── 11. storage info ─────────────────────────────────────────────────── */
   const info = settingsService.getStorageInfo();
   check('storage info reports the control-center.db path', info.databaseFile === 'control-center.db' && info.databasePath.endsWith(DB_FILE_NAME));
   check('storage info reports the credentials file', info.credentialsPath.endsWith('credentials.enc.json'));

@@ -172,19 +172,51 @@ export class LlmClientService {
     };
   }
 
+  private targetFromFallback(profile: ReturnType<SettingsService['getFallbackAiProfile']>): LlmTarget | null {
+    if (!profile) return null;
+    const resolved = resolveAiEndpoint({
+      provider: profile.provider,
+      model: profile.model,
+      baseUrl: profile.baseUrl,
+      endpoint: profile.baseUrl,
+    });
+    const globalAi = this.settingsService.getSettings().ai;
+    const settings: AIProviderSettings = {
+      ...globalAi,
+      provider: resolved.provider,
+      model: resolved.model,
+      baseUrl: resolved.baseUrl,
+      endpoint: resolved.baseUrl,
+      apiKeyConfigured: Boolean(profile.apiKey),
+    };
+    return {
+      provider: resolved.provider,
+      model: resolved.model,
+      baseUrl: resolved.baseUrl,
+      hasCredential: Boolean(profile.apiKey),
+      available: isAiProviderConfigured(settings, Boolean(profile.apiKey)),
+      source: 'override',
+      settings,
+      apiKey: profile.apiKey,
+    };
+  }
+
   /**
    * Call the configured LLM with optional per-call overrides.
-   * Throws `AiProviderError` (from `AiProviderClient`) when the provider rejects the call.
+   * The active profile receives one same-profile retry for overload/rate limiting/timeouts.
+   * After that retry, HTTP 429/503 can fail over once to a separately saved fallback profile.
    */
   async callConfiguredLlm(request: CallConfiguredLlmRequest): Promise<LlmCallResult> {
-    const target = this.resolveTarget(request);
+    let target = this.resolveTarget(request);
     const configuredTimeout = request.timeoutMs ?? this.settingsService.getSettings().aiTimeoutMs ?? 180_000;
     const timeoutMs = Number.isFinite(configuredTimeout) ? Math.max(1_000, Math.min(600_000, Math.floor(configuredTimeout))) : 180_000;
+    let sameTargetAttempt = 0;
+    let attemptNumber = 0;
+    let fallbackUsed = false;
 
-    // One retry is deliberately narrow: provider overload/rate limiting and request timeouts.
-    // A caller abort is never retried, and validation/format errors are surfaced immediately.
-    for (let attemptIndex = 0; attemptIndex < 2; attemptIndex += 1) {
-      const attempt = attemptIndex + 1;
+    while (true) {
+      attemptNumber += 1;
+      const attempt = attemptNumber;
       const timed = createAttemptSignal(request.signal, timeoutMs);
       try {
         const result = await chatCompletion({
@@ -218,16 +250,35 @@ export class LlmClientService {
         const status = Number.isFinite(Number(error?.status)) ? Number(error.status) : undefined;
         const retryable = timeout || isRetryableStatus(status);
         if (callerAborted) throw error;
-        if (attemptIndex === 0 && retryable) {
+
+        // Keep the existing single retry for 429/502/503 and request timeouts. A fallback is
+        // deliberately attempted only after that retry and only for the requested 429/503 cases.
+        if (!fallbackUsed && sameTargetAttempt === 0 && retryable) {
+          sameTargetAttempt = 1;
           const message = timeout
-            ? `LLM request timed out after ${timeoutMs} ms.`
-            : error?.message || `AI gateway returned HTTP ${status}.`;
-          try { request.onRetry?.({ attempt: 2, timeout, status, message }); } catch { /* telemetry must not affect the call */ }
+            ? `LLM request timed out after ${timeoutMs} ms; retrying the active profile once.`
+            : error?.message || `AI gateway returned HTTP ${status}; retrying the active profile once.`;
+          try { request.onRetry?.({ attempt: attemptNumber + 1, timeout, status, message }); } catch { /* telemetry must not affect the call */ }
           await new Promise<void>((resolve) => setTimeout(resolve, 250));
           continue;
         }
+
+        if (!fallbackUsed && (status === 429 || status === 503)) {
+          const profile = this.settingsService.getFallbackAiProfile(this.settingsService.getSettings().activeAiProfileId);
+          const fallback = this.targetFromFallback(profile);
+          if (fallback?.available) {
+            target = fallback;
+            fallbackUsed = true;
+            sameTargetAttempt = 0;
+            const message = `Active AI profile remained overloaded (HTTP ${status}) after one retry; switching once to saved fallback profile “${profile?.name || 'fallback'}”.`;
+            try { request.onRetry?.({ attempt: attemptNumber + 1, timeout: false, status, message }); } catch { /* telemetry must not affect the call */ }
+            await new Promise<void>((resolve) => setTimeout(resolve, 100));
+            continue;
+          }
+        }
+
         if (timeout) {
-          const finalError: any = new Error(`LLM request timed out after ${timeoutMs} ms (including one retry).`);
+          const finalError: any = new Error(`LLM request timed out after ${timeoutMs} ms across ${attemptNumber} attempt(s).`);
           finalError.name = 'TimeoutError';
           finalError.code = 'AI_REQUEST_TIMEOUT';
           throw finalError;
@@ -237,7 +288,6 @@ export class LlmClientService {
         timed.cleanup();
       }
     }
-    throw new Error('The configured AI call ended without a response.');
   }
 }
 

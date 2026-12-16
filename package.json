@@ -14,6 +14,7 @@
     "verify:audit": "npm run build && node scripts/verify/framework-audit.js",
     "verify:agents": "npm run build && node scripts/verify/agents-e2e.js",
     "verify:ai": "npm run build && node scripts/verify/ai-providers.js",
+    "verify:retention": "npm run build && node scripts/verify/retention.js",
     "start:web": "node dist-electron/server/webServer.js",
     "build:web": "tsc && tsc -p tsconfig.electron.json && vite build",
     "predev": "vite build",

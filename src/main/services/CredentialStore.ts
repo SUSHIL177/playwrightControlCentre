@@ -21,7 +21,7 @@ import { canonicalAiProvider } from '../../shared/aiProviders';
  */
 
 export const CREDENTIAL_FILE_NAME = 'credentials.enc.json';
-const FILE_VERSION = 1;
+const FILE_VERSION = 2;
 
 interface StoredCredential {
   /** `sha:` → safeStorage base64 · `gcm:` → AES-256-GCM fallback envelope. */
@@ -34,6 +34,8 @@ interface StoredCredential {
 interface CredentialFile {
   version: number;
   credentials: Record<string, StoredCredential>;
+  /** Saved profiles have independent envelopes, even when several profiles share a provider. */
+  profiles: Record<string, StoredCredential>;
 }
 
 /** Root that holds `credentials.enc.json` — the tenant root in web mode, the data root on desktop. */
@@ -49,22 +51,26 @@ export function credentialsFilePath(): string {
 function readFileSafe(): CredentialFile {
   const file = credentialsFilePath();
   try {
-    if (!fs.existsSync(file)) return { version: FILE_VERSION, credentials: {} };
+    if (!fs.existsSync(file)) return { version: FILE_VERSION, credentials: {}, profiles: {} };
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.credentials !== 'object') {
-      return { version: FILE_VERSION, credentials: {} };
+    if (!parsed || typeof parsed !== 'object') {
+      return { version: FILE_VERSION, credentials: {}, profiles: {} };
     }
-    return { version: FILE_VERSION, credentials: parsed.credentials || {} };
+    return {
+      version: FILE_VERSION,
+      credentials: parsed.credentials && typeof parsed.credentials === 'object' ? parsed.credentials : {},
+      profiles: parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {},
+    };
   } catch (err) {
     console.error('[Credentials] Could not read credentials.enc.json:', err);
-    return { version: FILE_VERSION, credentials: {} };
+    return { version: FILE_VERSION, credentials: {}, profiles: {} };
   }
 }
 
 function writeFileSafe(data: CredentialFile): void {
   const file = credentialsFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const payload = JSON.stringify({ version: FILE_VERSION, credentials: data.credentials }, null, 2);
+  const payload = JSON.stringify({ version: FILE_VERSION, credentials: data.credentials, profiles: data.profiles }, null, 2);
   fs.writeFileSync(file, payload, { encoding: 'utf-8', mode: 0o600 });
 }
 
@@ -145,6 +151,61 @@ export class CredentialStore {
     if (!data.credentials[id]) return;
     delete data.credentials[id];
     writeFileSafe(data);
+  }
+
+  /** Store a separately encrypted key for one saved AI profile. */
+  setProfileKey(profileId: string, rawKey: string): void {
+    const id = this.safeProfileId(profileId);
+    const key = String(rawKey || '').trim();
+    const data = readFileSafe();
+    if (!key) {
+      delete data.profiles[id];
+      writeFileSafe(data);
+      return;
+    }
+    const { cipher, scheme } = encode(key);
+    data.profiles[id] = { cipher, scheme, hint: maskApiKey(key), updatedAt: new Date().toISOString() };
+    writeFileSafe(data);
+  }
+
+  /** Main-process only: decrypted credential for one saved profile. */
+  getProfileKey(profileId: string): string | null {
+    const record = readFileSafe().profiles[this.safeProfileId(profileId)];
+    if (!record?.cipher) return null;
+    try {
+      return decode(record.cipher).trim() || null;
+    } catch (err) {
+      console.error('[Credentials] Could not decrypt the saved-profile key:', err);
+      return null;
+    }
+  }
+
+  clearProfileKey(profileId: string): void {
+    const id = this.safeProfileId(profileId);
+    const data = readFileSafe();
+    if (!data.profiles[id]) return;
+    delete data.profiles[id];
+    writeFileSafe(data);
+  }
+
+  /** Safe profile-key status for SQLite mirrors and renderer tables; never returns the secret. */
+  profileStatus(profileId: string): { hasKey: boolean; maskedHint: string; updatedAt?: string; scheme?: StoredCredential['scheme'] } {
+    const record = readFileSafe().profiles[this.safeProfileId(profileId)];
+    if (!record?.cipher) return { hasKey: false, maskedHint: '' };
+    let maskedHint = record.hint || '';
+    try {
+      const plain = decode(record.cipher).trim();
+      if (plain) maskedHint = maskApiKey(plain);
+    } catch {
+      /* Keep the stored mask if this profile was created on another machine. */
+    }
+    return { hasKey: true, maskedHint: maskedHint || '••••••••', updatedAt: record.updatedAt, scheme: record.scheme };
+  }
+
+  private safeProfileId(profileId: string): string {
+    const id = String(profileId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error('Invalid AI profile id.');
+    return id;
   }
 
   /** Never returns the raw key — only whether one exists plus a masked hint and the file path. */

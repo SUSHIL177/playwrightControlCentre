@@ -211,6 +211,8 @@ let settings = {
   defaultWorkers: 4,
   defaultRetries: 1,
   reportRetentionDays: 30,
+  artifactRetentionCount: 50,
+  activeAiProfileId: 'profile-primary',
   flakyMinRuns: 3,
   theme: 'dark',
   ai: {
@@ -342,6 +344,13 @@ let auditReport = {
   ],
 };
 const rescanCalls = [];
+const aiProfileSaveCalls = [];
+const aiProfileActivationCalls = [];
+let cleanupArtifactsCalls = 0;
+let aiProfiles = [
+  { id: 'profile-primary', name: 'Primary OpenRouter', provider: 'openai-compatible', model: 'openrouter/free', baseUrl: 'https://openrouter.ai/api/v1', active: true, fallback: false, hasApiKey: true, maskedKeyHint: 'sk-o••••••••4321', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z' },
+  { id: 'profile-backup', name: 'Backup OpenRouter', provider: 'openai-compatible', model: 'openrouter/free', baseUrl: 'https://openrouter.ai/api/v1', active: false, fallback: true, hasApiKey: true, maskedKeyHint: 'sk-b••••••••9876', createdAt: '2026-11-02T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z' },
+];
 const mock = {
   browseDirectory: async () => '/fixture',
   importProject: async () => null,
@@ -484,7 +493,9 @@ const mock = {
         {
           testTitle: 'payment service outage', specFile: 'tests/payment.spec.ts', classification: 'application_defect', issueType: null,
           rootCause: 'The application returned HTTP 503.', applicationDefectDetails: 'Checkout API returned 503; product behavior requires investigation.',
-          targetFile: '', originalSnippet: '', replacementSnippet: '', explanation: 'No test code was modified.', codeUpdatedInProject: false, validationStatus: 'NOT_RUN',
+          subtype: 'API / service availability', exactEvidence: 'Checkout API returned 503\n at payment.spec.ts:18',
+          expectedBehavior: 'Checkout should return a successful order response.', actualBehavior: 'The checkout API returned HTTP 503.',
+          targetFile: '', originalSnippet: '', replacementSnippet: '', explanation: 'Application Defect (Test Code Preserved).', codeUpdatedInProject: false, validationStatus: 'NOT_RUN',
         },
       ],
       reportArtifacts: {
@@ -570,6 +581,38 @@ const mock = {
     message: 'Preparing browser download.',
   }),
   getSettings: async () => settings,
+  listAiProfiles: async () => aiProfiles.map((profile) => ({ ...profile })),
+  saveAiProfile: async (input) => {
+    aiProfileSaveCalls.push({ ...input });
+    const old = aiProfiles.find((profile) => profile.id === input.id);
+    const saved = {
+      ...(old || {}),
+      id: input.id || `profile-created-${aiProfiles.length + 1}`,
+      name: input.name,
+      provider: input.provider,
+      model: input.model,
+      baseUrl: input.baseUrl || '',
+      fallback: Boolean(input.fallback),
+      active: Boolean(old?.active),
+      hasApiKey: Boolean(String(input.apiKey || '').trim()) || Boolean(old?.hasApiKey),
+      maskedKeyHint: String(input.apiKey || '').trim() ? `••••••••${String(input.apiKey).slice(-4)}` : old?.maskedKeyHint || '',
+      createdAt: old?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    aiProfiles = aiProfiles.filter((profile) => profile.id !== saved.id && (!saved.fallback || !profile.fallback)).concat(saved);
+    return { ...saved };
+  },
+  activateAiProfile: async (profileId) => {
+    aiProfileActivationCalls.push(profileId);
+    const active = aiProfiles.find((profile) => profile.id === profileId);
+    if (!active) throw new Error('AI profile not found.');
+    aiProfiles = aiProfiles.map((profile) => ({ ...profile, active: profile.id === profileId }));
+    settings = { ...settings, activeAiProfileId: profileId, ai: { ...settings.ai, provider: active.provider, model: active.model, baseUrl: active.baseUrl, endpoint: active.baseUrl, apiKeyConfigured: active.hasApiKey } };
+    return settings;
+  },
+  deleteAiProfile: async (profileId) => { aiProfiles = aiProfiles.filter((profile) => profile.id !== profileId); return aiProfiles.map((profile) => ({ ...profile })); },
+  testAiProfile: async (profileId) => ({ ok: true, message: `Profile ${profileId} responded in 312 ms.`, latencyMs: 312, provider: aiProfiles.find((profile) => profile.id === profileId)?.provider || 'openai-compatible', model: 'openrouter/free', baseUrl: '', status: 200, testedAt: new Date().toISOString() }),
+  cleanOldArtifacts: async () => { cleanupArtifactsCalls += 1; return { retentionCount: settings.artifactRetentionCount ?? 50, deletedExecutionDirectories: 2, deletedHealingReports: 1, deletedBackupSnapshots: 3, errors: [] }; },
   saveSettings: async (s) => {
     settings = { ...s, ai: { ...s.ai, baseUrl: String(s.ai?.baseUrl || '').replace(/\/+$/, '') }, aiBaseUrl: String(s.ai?.baseUrl || '').replace(/\/+$/, '') };
     return settings;
@@ -665,10 +708,37 @@ const tick = () => new Promise((r) => setTimeout(r, 50));
 const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); } };
 
 (async () => {
+  window.localStorage.setItem('pacc.resizable-panel.live-terminal-dock', JSON.stringify({ zoom: 120, width: 480, height: 180 }));
   require(bundle);
   await flush(600);
 
   check('Dashboard mounts by default', /Execution Trend|Dashboard/i.test(bodyText()));
+  const headerProfileSelect = testid('ai-profile-switch-select');
+  check('app header loads the named active AI profile', !!testid('ai-profile-switcher') && headerProfileSelect?.value === 'profile-primary');
+  if (headerProfileSelect) { setSelectValue(headerProfileSelect, 'profile-backup'); await flush(180); }
+  check('switching the header profile activates the selected saved profile', aiProfileActivationCalls.includes('profile-backup') && testid('ai-profile-switch-select')?.value === 'profile-backup');
+  if (testid('ai-profile-switch-select')) { setSelectValue(testid('ai-profile-switch-select'), 'profile-primary'); await flush(180); }
+  check('the active AI profile can be switched back from the header', aiProfileActivationCalls.includes('profile-primary') && testid('ai-profile-switch-select')?.value === 'profile-primary');
+  const terminalPanel = testid('resizable-panel-live-terminal-dock');
+  check('the live terminal exposes independently adjustable and zoomable panel controls', !!terminalPanel && !!testid('panel-controls-live-terminal-dock') && window.document.querySelectorAll('[aria-label^="Resize panel"]').length >= 3);
+  check('terminal restores the saved zoom and dimensions from local storage', terminalPanel?.getAttribute('data-zoom') === '120' && terminalPanel?.style.width === '480px' && terminalPanel?.style.height === '180px');
+  const terminalZoomIn = [...window.document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label') === 'Zoom in');
+  if (terminalZoomIn) { click(terminalZoomIn); await flush(100); }
+  check('terminal zoom can be increased', testid('resizable-panel-live-terminal-dock')?.getAttribute('data-zoom') === '130' && !!testid('panel-zoom-reset-live-terminal-dock'));
+  const terminalZoomReset = testid('panel-zoom-reset-live-terminal-dock');
+  if (terminalZoomReset) { click(terminalZoomReset); await flush(100); }
+  const savedTerminalPrefs = JSON.parse(window.localStorage.getItem('pacc.resizable-panel.live-terminal-dock') || '{}');
+  check('terminal zoom reset returns content to 100 percent and persists the preference', testid('resizable-panel-live-terminal-dock')?.getAttribute('data-zoom') === '100' && savedTerminalPrefs.zoom === 100);
+  if (terminalPanel) {
+    terminalPanel.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 480, bottom: 180, width: 480, height: 180, toJSON: () => ({}) });
+    const widthHandle = terminalPanel.querySelector('[aria-label="Resize panel width"]');
+    widthHandle?.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
+    window.dispatchEvent(new window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 220, clientY: 100 }));
+    window.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 220, clientY: 100 }));
+    await flush(100);
+  }
+  const resizedTerminalPrefs = JSON.parse(window.localStorage.getItem('pacc.resizable-panel.live-terminal-dock') || '{}');
+  check('drag-resizing the terminal writes its new width to persistent preferences', Number(resizedTerminalPrefs.width) === 600 && testid('resizable-panel-live-terminal-dock')?.style.width === '600px');
   check('Dashboard formats RUN-0007 batch as Run #7', bodyText().includes('Run #7'));
   check('AI root-cause toggle renders', /AI Root-Cause/i.test(bodyText()));
   check('KPI tiles render all six metrics with full labels', ['Discovered Tests','Pass Rate','Total Passed','Total Failed','Flaky / Skipped','Avg Duration'].every((t) => bodyText().includes(t)));
@@ -846,8 +916,25 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
 
   // Settings → AI provider (custom Base URL, presets, Test Connection)
   nav('Settings'); await flush(300);
+  check('saved AI profile manager lists the active and automatic fallback profiles', !!testid('ai-profile-manager') && /Primary OpenRouter/.test(testid('ai-profile-manager')?.textContent || '') && /Backup OpenRouter/.test(testid('ai-profile-manager')?.textContent || '') && /FALLBACK/.test(testid('ai-profile-manager')?.textContent || ''));
+  const newProfileButton = testid('ai-profile-new');
+  if (newProfileButton) { click(newProfileButton); await flush(100); }
+  check('new AI profile editor keeps keys in a password input and exposes fallback selection', !!testid('ai-profile-editor') && testid('ai-profile-key')?.type === 'password' && !!testid('ai-profile-fallback'));
+  const cancelProfileEdit = findButton('Cancel');
+  if (cancelProfileEdit) { click(cancelProfileEdit); await flush(100); }
   const providerSelect = window.document.querySelector('[data-testid="ai-provider-select"]');
   check('AI provider dropdown renders', !!providerSelect);
+  const retentionInput = testid('artifact-retention-count');
+  check('artifact and backup retention is configurable per category', !!retentionInput && Number(retentionInput.value) === 50 && !!testid('clean-old-artifacts'));
+  if (retentionInput) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(retentionInput, '12');
+    retentionInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await flush(100);
+  }
+  const cleanupButton = testid('clean-old-artifacts');
+  if (cleanupButton) { click(cleanupButton); await flush(350); }
+  check('manual cleanup saves the chosen retention count and reports per-category deletions', cleanupArtifactsCalls === 1 && bodyText().includes('Removed 2 execution folder(s), 1 healing report(s), and 3 backup snapshot(s)') && /newest 12 per category/.test(bodyText()));
   check('AI request timeout is configurable in seconds with the 180-second default', Number(testid('ai-timeout-seconds')?.value) === 180);
   const providerLabels = providerSelect ? [...providerSelect.options].map((o) => (o.textContent || '').trim()) : [];
   check(
@@ -986,7 +1073,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('clearing removes the stored credential', /No key stored for this provider/.test(bodyText()));
 
   // Framework Auditor — score, categories, editable POM diff, apply & rollback, export
-  nav('Framework Auditor'); await flush(300);
+  nav('Framework Auditor'); await flush(800);
   check('Framework Auditor mounts with the health gauge', /Framework Auditor/.test(bodyText()) && /Framework Health/i.test(bodyText()));
   check('health score renders from the audit', bodyText().includes('68'));
   check('category score cards render', bodyText().includes('POM') && bodyText().includes('Locators') && bodyText().includes('Waits & Sync') && bodyText().includes('Config') && bodyText().includes('TypeScript'));
@@ -1026,7 +1113,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('export falls back to a browser download of the markdown file', exportAnchorClicks.some((n) => /^framework-audit-\d{8}\.md$/.test(n)));
 
   // Flow & Impact Studio (deterministic, zero AI)
-  nav('Flow & Impact Studio'); await flush(300);
+  nav('Flow & Impact Studio'); await flush(800);
   check('Flow & Impact Studio mounts', /Flow & Impact Studio/.test(bodyText()));
   check('Flow studio advertises the zero-AI guarantee', /Zero-AI/i.test(bodyText()) && /deterministic/i.test(bodyText()));
   const impactInput = [...window.document.querySelectorAll('input')].find((i) => (i.placeholder || '').includes('/checkout'));
@@ -1052,8 +1139,8 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   }
   check('structured step builder renders its table', /Target name \/ label \/ testId/.test(bodyText()));
 
-  // AI Agent Hub
-  nav('AI Agent Hub'); await flush(300);
+  // AI Agent Hub (lazy route chunk)
+  nav('AI Agent Hub'); await flush(800);
   check('AI Agent Hub mounts', /AI Agent Hub/.test(bodyText()) && /Agent contracts/.test(bodyText()));
   check('all eight agent contracts are selectable', ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].every((r) => bodyText().toLowerCase().includes(r)));
   check('single-agent and chained workflow modes are offered', !!findButton('Single agent') && !!findButton('Chained workflow'));
@@ -1108,7 +1195,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('the banner button opens Settings', !!testid('ai-provider-select'));
 
   // Healer run result card — classification, validation/diff and report controls.
-  nav('AI Agent Hub'); await flush(300);
+  nav('AI Agent Hub'); await flush(800);
   const healerRoleSelect = testid('agent-single-role-select');
   if (healerRoleSelect) setSelectValue(healerRoleSelect, 'healer');
   await flush(100);
@@ -1134,10 +1221,10 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('Mission Control exposes the optimized healer contract reset', !!resetHealerContractButton && /Reset to Optimized v2 Contract/.test(resetHealerContractButton.textContent || ''));
   if (resetHealerContractButton) { click(resetHealerContractButton); await flush(100); }
   check('the healer contract reset button invokes its project-scoped bridge', agentContractResetCalls.some((call) => call.projectId === 'p1' && call.role === 'healer'));
-  check('Mission Control retains the application-defect alert without proposing test edits', !!testid('agent-mission-application-defects') && /no test code changed/i.test(testid('agent-mission-application-defects')?.textContent || ''));
+  check('Mission Control retains the application-defect alert without proposing test edits', !!testid('agent-mission-application-defects') && /Application Defect \(Test Code Preserved\)/i.test(testid('agent-mission-application-defects')?.textContent || ''));
   check('healer card shows classification, validation duration, updated path and before/after diff', !!successfulHealingCase && /Automation Healed & Updated/.test(successfulHealingCase.textContent || '') && /Validated: Passed in 1\.87s/.test(successfulHealingCase.textContent || '') && /tests\/checkout\.spec\.ts/.test(testid('healing-updated-path')?.textContent || '') && /getByText\('Checkout'\)/.test(testid('healing-code-diff')?.textContent || '') && /getByRole\('button'/.test(testid('healing-code-diff')?.textContent || ''));
   const defectCard = [...window.document.querySelectorAll('[data-testid="healing-case"]')].find((node) => /payment service outage/.test(node.textContent || ''));
-  check('application defect is prominently highlighted without a test-code diff', !!defectCard && /Application Defect Highlighted/.test(defectCard.textContent || '') && /Application defect — no test code changed/.test(defectCard.textContent || '') && !defectCard.querySelector('[data-testid="healing-code-diff"]'));
+  check('application defect is prominently highlighted without a test-code diff', !!defectCard && /Application Defect \(Test Code Preserved\)/.test(defectCard.textContent || '') && /Subtype: API \/ service availability/.test(defectCard.textContent || '') && /Expected behavior: Checkout should return/.test(defectCard.textContent || '') && /Actual behavior: The checkout API returned HTTP 503/.test(defectCard.textContent || '') && !!defectCard.querySelector('[data-testid="healing-exact-evidence"]') && !defectCard.querySelector('[data-testid="healing-code-diff"]'));
   check('PDF, PDF+HTML ZIP and HTML report actions are available', !!testid('healing-download-pdf') && !testid('healing-download-pdf').disabled && !!testid('healing-download-bundle') && !testid('healing-download-bundle').disabled && !!testid('healing-open-html') && !testid('healing-open-html').disabled);
   if (testid('healing-download-pdf')) click(testid('healing-download-pdf'));
   await flush(100);

@@ -16,6 +16,7 @@ import {
   LocatorKind,
 } from '../../shared/types';
 import { applyPlannedWrites, unifiedDiff } from './changeApplier';
+import { artifactRetentionService } from './ArtifactRetentionService';
 
 /**
  * Deterministic Flow Impact Analyzer & POM Script Builder.
@@ -955,6 +956,9 @@ export class DeterministicFlowEngine {
           edits: f.edits,
         }))
       );
+      try { artifactRetentionService.pruneProjectBackups(root); } catch (error: any) {
+        console.warn('[Artifact Retention] Could not prune old project backups:', error?.message || error);
+      }
       return {
         ok: true,
         message: `Applied ${outcome.appliedFiles.length} file(s) — backups in ${outcome.backupDir}`,

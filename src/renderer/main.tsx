@@ -309,6 +309,12 @@ if (!window.pwControlCenter) {
     getCredentialStatus: (p?: string) => rpc('getCredentialStatus', p),
     clearCredential: (p?: string) => rpc('clearCredential', p),
     getStorageInfo: () => rpc('getStorageInfo'),
+    listAiProfiles: () => rpc('listAiProfiles'),
+    saveAiProfile: (profile: any) => rpc('saveAiProfile', profile),
+    activateAiProfile: (profileId: string) => rpc('activateAiProfile', profileId),
+    deleteAiProfile: (profileId: string) => rpc('deleteAiProfile', profileId),
+    testAiProfile: (profileId: string) => rpc('testAiProfile', profileId),
+    cleanOldArtifacts: () => rpc('cleanOldArtifacts'),
   } as any;
 }
 

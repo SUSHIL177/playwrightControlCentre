@@ -10,6 +10,7 @@ const zlib_1 = __importDefault(require("zlib"));
 const url_1 = require("url");
 const tenant_1 = require("../platform/tenant");
 const pathSecurity_1 = require("../utils/pathSecurity");
+const ArtifactRetentionService_1 = require("./ArtifactRetentionService");
 const SAFE_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const MAX_ZIP_ENTRIES = 50_000;
 function escapeHtml(value) {
@@ -41,6 +42,23 @@ function parseBrowsers(value) {
         }
     }
     return '—';
+}
+function textValue(value) {
+    return String(value ?? '').trim();
+}
+function jiraCaseFields(entry, output) {
+    const failure = (output.failedTests || []).find((test) => textValue(test.title || test.testTitle) === entry.testTitle &&
+        textValue(test.specFilePath || test.specFile || test.file_path) === entry.specFile);
+    const evidenceFromRun = [failure?.error, failure?.errorMessage, failure?.stack, failure?.stackTrace]
+        .map(textValue).filter(Boolean).join('\n');
+    const exactEvidence = textValue(entry.exactEvidence) || evidenceFromRun || entry.applicationDefectDetails || entry.rootCause || 'No verbatim error text was recorded.';
+    const subtype = textValue(entry.subtype) || textValue(entry.issueType) ||
+        (entry.classification === 'application_defect' ? 'Application behavior regression' : 'Automation script issue');
+    const expectedBehavior = textValue(entry.expectedBehavior) ||
+        `The product should satisfy the behavior required by the failing Playwright test “${entry.testTitle}”.`;
+    const actualBehavior = textValue(entry.actualBehavior) || textValue(entry.applicationDefectDetails) ||
+        textValue(failure?.error || failure?.errorMessage) || 'The latest Playwright execution did not meet the expected behavior.';
+    return { subtype, exactEvidence, expectedBehavior, actualBehavior };
 }
 function crc32(buffer) {
     let crc = 0xffffffff;
@@ -197,6 +215,11 @@ class HealingReportExportService {
         fs_1.default.writeFileSync(pdfPath, pdf);
         const entries = [
             { name: pdfFileName, content: fs_1.default.readFileSync(pdfPath), modifiedAt: new Date() },
+            {
+                name: 'jira-ready-defects.md',
+                content: Buffer.from(this.renderJiraMarkdown(request, htmlReportHref, htmlReportAvailable), 'utf8'),
+                modifiedAt: new Date(),
+            },
         ];
         if (htmlReportAvailable) {
             this.collectReportFiles(batchHtmlDir, 'html-report', entries);
@@ -219,6 +242,12 @@ class HealingReportExportService {
         };
         const manifestPath = (0, pathSecurity_1.assertPathWithinRoot)(directory, path_1.default.join(directory, 'manifest.json'));
         fs_1.default.writeFileSync(manifestPath, JSON.stringify(summary, null, 2), 'utf8');
+        try {
+            ArtifactRetentionService_1.artifactRetentionService.pruneHealingReports();
+        }
+        catch (error) {
+            console.warn('[Artifact Retention] Could not prune old healing reports:', error?.message || error);
+        }
         return summary;
     }
     collectReportFiles(reportDir, archiveRoot, entries) {
@@ -290,6 +319,14 @@ class HealingReportExportService {
         const htmlLink = htmlReportAvailable
             ? `<a class="button" href="${escapeHtml(htmlReportHref)}">Open the interactive Playwright HTML report</a>`
             : '<p class="muted">No archived Playwright HTML report was available for this batch.</p>';
+        const jiraReadySection = ['application_defect', 'mixed'].includes(output.overallVerdict)
+            ? `<h2>Jira-Ready Defect Summary</h2><div class="jira"><p><b>Execution batch:</b> ${batchId} · <b>Verdict:</b> ${escapeHtml(output.overallVerdict.replace(/_/g, ' '))}</p>${defects.map((entry) => {
+                const fields = jiraCaseFields(entry, output);
+                return `<article class="jira-case"><h3>${escapeHtml(entry.testTitle)} · ${escapeHtml(entry.classification.replace(/_/g, ' '))}</h3><p><b>Failing case:</b> ${escapeHtml(entry.specFile)}</p><p><b>Subtype:</b> ${escapeHtml(fields.subtype)}</p><p><b>Root cause:</b> ${escapeHtml(entry.rootCause || entry.applicationDefectDetails || 'Not determined from available evidence.')}</p><p><b>Exact evidence from the latest run:</b></p><pre>${escapeHtml(fields.exactEvidence)}</pre><p><b>Expected behavior:</b> ${escapeHtml(fields.expectedBehavior)}</p><p><b>Actual behavior:</b> ${escapeHtml(fields.actualBehavior)}</p></article>`;
+            }).join('') || '<p class="muted">No classified failed cases were available.</p>'}${htmlReportAvailable
+                ? `<p><b>Playwright HTML report:</b> <a href="${escapeHtml(htmlReportHref)}">${escapeHtml(htmlReportHref)}</a></p>`
+                : '<p><b>Playwright HTML report:</b> unavailable in the execution archive.</p>'}</div>`
+            : '';
         return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Healing Analysis — ${batchId}</title>
 <style>
@@ -309,6 +346,7 @@ th { background: #f1f5f9; color: #334155; } pre { white-space: pre-wrap; overflo
 .badge { font-weight: bold; padding: 3px 6px; border-radius: 99px; white-space: nowrap; } .pass { color: #047857; background: #d1fae5; } .fail { color: #b91c1c; background: #fee2e2; } .pending { color: #92400e; background: #fef3c7; }
 .diff { page-break-inside: avoid; margin: 10px 0; border: 1px solid #cbd5e1; border-radius: 5px; padding: 9px; } .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; } .columns pre { min-height: 70px; }
 .alert { border: 1px solid #dc2626; border-left: 4px solid #dc2626; padding: 8px; margin: 7px 0; background: #fff7f7; } .muted { color: #64748b; }
+.jira { border: 1px solid #f59e0b; border-left: 4px solid #d97706; padding: 10px; background: #fffbeb; } .jira-case { page-break-inside: avoid; margin: 9px 0; padding-top: 8px; border-top: 1px solid #fcd34d; } .jira-case pre { max-height: none; }
 a.button { display: inline-block; padding: 8px 11px; border-radius: 4px; background: #2563eb; color: #fff; text-decoration: none; font-weight: bold; }
 @media print { pre { max-height: none; } }
 .footer { margin-top: 25px; padding-top: 8px; border-top: 1px solid #cbd5e1; color: #64748b; font-size: 8pt; }
@@ -319,11 +357,46 @@ a.button { display: inline-block; padding: 8px 11px; border-radius: 4px; backgro
 <table style="margin-top:8px"><tbody><tr><th>Started</th><td>${startedAt}</td><th>Finished</th><td>${endTime}</td></tr><tr><th>Status</th><td>${escapeHtml(batch.status || '—')}</td><th>Browsers</th><td>${escapeHtml(parseBrowsers(batch.browsers))}</td></tr><tr><th>Mode / environment</th><td colspan="3">${escapeHtml(batch.mode || '—')} / ${escapeHtml(batch.environment || '—')}</td></tr></tbody></table>
 <h2>Latest-Batch Failed Tests</h2><table><thead><tr><th>Test</th><th>Browser</th><th>Duration</th><th>Spec</th><th>Error / stack</th></tr></thead><tbody>${failedTestRows}</tbody></table>
 <h2>Application Defect Alerts</h2>${defects.map((entry) => `<div class="alert"><b>${escapeHtml(entry.testTitle)}</b> · ${escapeHtml(entry.specFile)}<br>${escapeHtml(entry.applicationDefectDetails || entry.rootCause)}</div>`).join('') || '<p class="muted">No application defects were identified.</p>'}
+${jiraReadySection}
 <h2>Validation Run Results</h2><table><thead><tr><th>Test</th><th>Forensic category</th><th>Target</th><th>Validation</th><th>Duration</th><th>Validation log</th></tr></thead><tbody>${validationRows}</tbody></table>
 <h2>Side-by-Side Code Replaced Diffs</h2>${diffs}
 <h2>Interactive Playwright Report</h2>${htmlLink}
 <div class="footer">Generated ${escapeHtml(new Date().toISOString())} · PACC agent run ${escapeHtml(request.agentRunId)}</div>
 </body></html>`;
+    }
+    /** Copy/pasteable Jira issue text, bundled next to the PDF and native Playwright report. */
+    renderJiraMarkdown(request, htmlReportHref, htmlReportAvailable) {
+        const batch = request.batchMetadata || {};
+        const defects = (request.output.cases || []).filter((entry) => entry.classification === 'application_defect');
+        const lines = [
+            '# Jira-ready application defect summary',
+            '',
+            `PACC agent run: ${request.agentRunId}`,
+            `Execution batch: ${request.output.batchId || 'Not available'}`,
+            `Batch status: ${textValue(batch.status) || 'Not available'}`,
+            `Environment: ${textValue(batch.environment) || 'Not available'}`,
+            `Browsers: ${parseBrowsers(batch.browsers)}`,
+            '',
+            'Use one issue per application-defect case below. Fields are based on the latest execution evidence; priority/severity are intentionally left for product triage.',
+        ];
+        if (!defects.length) {
+            lines.push('', 'No application-defect cases were identified for this run.');
+        }
+        for (const entry of defects) {
+            const fields = jiraCaseFields(entry, request.output);
+            const failure = (request.output.failedTests || []).find((test) => textValue(test.title || test.testTitle) === entry.testTitle &&
+                textValue(test.specFilePath || test.specFile || test.file_path) === entry.specFile);
+            const reproductionSteps = [
+                `1. Open the project covered by execution batch “${request.output.batchId}”.`,
+                `2. Open spec “${entry.specFile}” and run the test “${entry.testTitle}” in ${textValue(failure?.browser) || 'the recorded browser'}.`,
+                '3. Compare the observed result with the expected behavior below.',
+            ];
+            lines.push('', `## Defect: ${fields.subtype} — ${entry.testTitle}`, '', `- **Issue type:** Bug`, `- **Subtype:** ${fields.subtype}`, `- **Priority / severity:** Set during product triage`, `- **Environment:** ${textValue(batch.environment) || 'Not available'}`, `- **Browser:** ${textValue(failure?.browser) || 'Not available'}`, `- **Execution batch:** ${request.output.batchId || 'Not available'}`, `- **Failing spec:** ${entry.specFile}`, `- **Root cause:** ${textValue(entry.rootCause || entry.applicationDefectDetails) || 'Not determined from available evidence.'}`, '', '### Reproduction steps', ...reproductionSteps, '', '### Expected behavior', fields.expectedBehavior, '', '### Actual behavior', fields.actualBehavior, '', '### Exact evidence from the latest run', '```text', fields.exactEvidence, '```', '', '### Test-code safety', 'Application Defect (Test Code Preserved) — no test source was patched or validated as a code fix.');
+        }
+        lines.push('', '### Related reports', htmlReportAvailable
+            ? `Interactive Playwright HTML report (local PACC archive): ${htmlReportHref}`
+            : 'Interactive Playwright HTML report: unavailable for this batch.', 'Attach the PDF analysis and the archived Playwright report from the PACC healing bundle when creating the Jira issue.', '');
+        return lines.join('\n');
     }
     async renderPdf(html, request, htmlReportHref) {
         if (process.versions.electron) {
@@ -379,6 +452,14 @@ a.button { display: inline-block; padding: 8px 11px; border-radius: 4px; backgro
         lines.push('', 'APPLICATION DEFECT ALERTS');
         const defects = output.cases.filter((entry) => entry.classification === 'application_defect');
         lines.push(...(defects.length ? defects.flatMap((entry) => [`${entry.testTitle} (${entry.specFile})`, entry.applicationDefectDetails || entry.rootCause]) : ['No application defects were identified.']));
+        if (output.overallVerdict === 'application_defect' || output.overallVerdict === 'mixed') {
+            lines.push('', 'JIRA-READY DEFECT SUMMARY', `Execution batch: ${output.batchId}`, `Verdict: ${output.overallVerdict.replace(/_/g, ' ')}`);
+            for (const entry of defects) {
+                const fields = jiraCaseFields(entry, output);
+                lines.push('', `Failing case: ${entry.testTitle} (${entry.specFile})`, `Classification: ${entry.classification}`, `Subtype: ${fields.subtype}`, `Root cause: ${entry.rootCause || entry.applicationDefectDetails || 'Not determined from available evidence.'}`, 'Exact evidence from latest run:', fields.exactEvidence, `Expected behavior: ${fields.expectedBehavior}`, `Actual behavior: ${fields.actualBehavior}`);
+            }
+            lines.push(htmlReportHref ? `Playwright HTML report link: ${htmlReportHref}` : 'Playwright HTML report link: unavailable');
+        }
         lines.push('', 'VALIDATION RUN RESULTS');
         const automation = output.cases.filter((entry) => entry.classification === 'automation_script_issue');
         lines.push(...(automation.length ? automation.flatMap((entry) => [

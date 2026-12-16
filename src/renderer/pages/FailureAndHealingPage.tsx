@@ -5,6 +5,7 @@ import {
   Eye, Loader2, Trash2, CheckCircle2,
 } from 'lucide-react';
 import { FailureAnalysisRecord, HealingProposal, HealingProgressEvent, LatestBatchSummary, NavRoute } from '@shared/types';
+import { ResizableZoomablePanel } from '../components/ResizableZoomablePanel';
 
 interface FailureAndHealingPageProps {
   mode: 'failures' | 'healing';
@@ -699,29 +700,32 @@ const ProgressPanel: React.FC<{
   };
 
   return (
-    <div className="bg-pw-panel border border-pw-border rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2 border-b border-pw-border bg-pw-slate/40">
-        <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 min-w-0">
-          {busy ? (
-            <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
-          ) : (
-            <Terminal className="w-4 h-4 text-slate-500 shrink-0" />
-          )}
-          <span className="truncate">Self-Heal Activity — live log</span>
-          {log.length > 0 && <span className="text-slate-500 font-normal shrink-0">({log.length} lines)</span>}
-        </div>
+    <ResizableZoomablePanel
+      panelId="healing-activity-log"
+      title={(
+        <span className="flex items-center gap-2">
+          {busy ? <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" /> : <Terminal className="w-4 h-4 text-slate-500 shrink-0" />}
+          Self-Heal Activity — live log
+        </span>
+      )}
+      subtitle={log.length > 0 ? `${log.length} lines` : undefined}
+      defaultHeight={240}
+      minHeight={140}
+      bodyClassName="bg-[#070B14]"
+      toolbar={(
         <button
           onClick={onClear}
           title="Clear the activity log"
           aria-label="Clear the activity log"
-          className="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 shrink-0"
+          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-200"
         >
           <Trash2 className="w-3.5 h-3.5" />
         </button>
-      </div>
+      )}
+    >
       <div
         ref={boxRef}
-        className="max-h-44 overflow-y-auto px-4 py-2 font-mono text-[11px] leading-snug whitespace-pre-wrap break-words"
+        className="min-h-full px-4 py-2 font-mono text-[11px] leading-snug whitespace-pre-wrap break-words"
       >
         {log.length === 0 ? (
           <div className="text-slate-600 italic">
@@ -738,7 +742,6 @@ const ProgressPanel: React.FC<{
           ))
         )}
       </div>
-    </div>
+    </ResizableZoomablePanel>
   );
 };
-
