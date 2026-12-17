@@ -725,7 +725,8 @@ const tick = () => new Promise((r) => setTimeout(r, 50));
 const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { await tick(); } };
 
 (async () => {
-  window.localStorage.setItem('pacc.resizable-panel.live-terminal-dock', JSON.stringify({ zoom: 120, width: 480, height: 180 }));
+  window.localStorage.setItem('pacc.resizable-panel.live-terminal-dock', JSON.stringify({ zoom: 120 }));
+  window.localStorage.setItem('pacc.liveTerminal.height', '180');
   require(bundle);
   await flush(600);
 
@@ -736,26 +737,65 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check('switching the header profile activates the selected saved profile', aiProfileActivationCalls.includes('profile-backup') && testid('ai-profile-switch-select')?.value === 'profile-backup');
   if (testid('ai-profile-switch-select')) { setSelectValue(testid('ai-profile-switch-select'), 'profile-primary'); await flush(180); }
   check('the active AI profile can be switched back from the header', aiProfileActivationCalls.includes('profile-primary') && testid('ai-profile-switch-select')?.value === 'profile-primary');
-  const terminalPanel = testid('resizable-panel-live-terminal-dock');
-  check('the live terminal exposes independently adjustable and zoomable panel controls', !!terminalPanel && !!testid('panel-controls-live-terminal-dock') && window.document.querySelectorAll('[aria-label^="Resize panel"]').length >= 3);
-  check('terminal restores the saved zoom and dimensions from local storage', terminalPanel?.getAttribute('data-zoom') === '120' && terminalPanel?.style.width === '480px' && terminalPanel?.style.height === '180px');
+  const terminalPanel = testid('live-terminal-dock');
+  const terminalWrapper = testid('live-terminal-dock-wrapper');
+  const routeContent = window.document.querySelector('main');
+  const mainWorkspace = routeContent?.parentElement;
+  check(
+    'the terminal is in a bottom dock below the independently scrolling route area',
+    !!terminalPanel && !!terminalWrapper && terminalWrapper.parentElement?.contains(terminalPanel) &&
+      /flex/.test(mainWorkspace?.className || '') && /flex-col/.test(mainWorkspace?.className || '') &&
+      /h-screen/.test(mainWorkspace?.className || '') && /overflow-hidden/.test(mainWorkspace?.className || '') &&
+      /flex-1/.test(routeContent?.className || '') && /min-h-0/.test(routeContent?.className || '') && /overflow-y-auto/.test(routeContent?.className || '') &&
+      /shrink-0/.test(terminalWrapper.className) && /border-t/.test(terminalWrapper.className) && !/fixed/.test(terminalWrapper.className)
+  );
+  check('the terminal exposes a top ns-resize handle and zoom controls', !!testid('live-terminal-resize-handle') && /cursor-ns-resize/.test(testid('live-terminal-resize-handle')?.className || '') && !!testid('panel-controls-live-terminal-dock'));
+  check('terminal restores its saved height and zoom from local storage', terminalPanel?.getAttribute('data-zoom') === '120' && terminalPanel?.style.height === '180px' && terminalPanel?.getAttribute('data-terminal-height') === '180');
   const terminalZoomIn = [...window.document.querySelectorAll('button')].find((button) => button.getAttribute('aria-label') === 'Zoom in');
   if (terminalZoomIn) { click(terminalZoomIn); await flush(100); }
-  check('terminal zoom can be increased', testid('resizable-panel-live-terminal-dock')?.getAttribute('data-zoom') === '130' && !!testid('panel-zoom-reset-live-terminal-dock'));
+  check('terminal zoom can be increased', testid('live-terminal-dock')?.getAttribute('data-zoom') === '130' && !!testid('panel-zoom-reset-live-terminal-dock'));
   const terminalZoomReset = testid('panel-zoom-reset-live-terminal-dock');
   if (terminalZoomReset) { click(terminalZoomReset); await flush(100); }
   const savedTerminalPrefs = JSON.parse(window.localStorage.getItem('pacc.resizable-panel.live-terminal-dock') || '{}');
-  check('terminal zoom reset returns content to 100 percent and persists the preference', testid('resizable-panel-live-terminal-dock')?.getAttribute('data-zoom') === '100' && savedTerminalPrefs.zoom === 100);
-  if (terminalPanel) {
-    terminalPanel.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 480, bottom: 180, width: 480, height: 180, toJSON: () => ({}) });
-    const widthHandle = terminalPanel.querySelector('[aria-label="Resize panel width"]');
-    widthHandle?.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }));
-    window.dispatchEvent(new window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 220, clientY: 100 }));
-    window.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 220, clientY: 100 }));
+  check('terminal zoom reset returns content to 100 percent and persists the preference', testid('live-terminal-dock')?.getAttribute('data-zoom') === '100' && savedTerminalPrefs.zoom === 100);
+
+  const terminalResizeHandle = testid('live-terminal-resize-handle');
+  if (terminalResizeHandle) {
+    terminalResizeHandle.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientY: 100 }));
+    const dragCursorWasSet = window.document.body.style.cursor === 'ns-resize' && window.document.body.style.userSelect === 'none';
+    window.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, cancelable: true, clientY: 60 }));
+    window.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, cancelable: true, clientY: 60 }));
+    await flush(100);
+    check('dragging the top handle up grows the terminal and restores body selection styles on mouseup', dragCursorWasSet && window.document.body.style.cursor === '' && window.document.body.style.userSelect === '' && testid('live-terminal-dock')?.style.height === '220px');
+    check('dragging stores the chosen terminal height for reloads', window.localStorage.getItem('pacc.liveTerminal.height') === '220');
+
+    terminalResizeHandle.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientY: 100 }));
+    window.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true, cancelable: true, clientY: 110 }));
+    window.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, cancelable: true, clientY: 110 }));
+    await flush(100);
+    terminalResizeHandle.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2, clientY: 100 }));
     await flush(100);
   }
-  const resizedTerminalPrefs = JSON.parse(window.localStorage.getItem('pacc.resizable-panel.live-terminal-dock') || '{}');
-  check('drag-resizing the terminal writes its new width to persistent preferences', Number(resizedTerminalPrefs.width) === 600 && testid('resizable-panel-live-terminal-dock')?.style.width === '600px');
+  check('double-clicking the drag handle resets height to 220px', testid('live-terminal-dock')?.style.height === '220px' && window.localStorage.getItem('pacc.liveTerminal.height') === '220');
+  if (testid('live-terminal-resize-handle')) {
+    testid('live-terminal-resize-handle').dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientY: 100 }));
+    window.dispatchEvent(new window.MouseEvent('pointermove', { bubbles: true, cancelable: true, clientY: 120 }));
+    window.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, clientY: 120 }));
+    await flush(100);
+  }
+  check('pointer dragging down shrinks the terminal and persists the new height', testid('live-terminal-dock')?.style.height === '200px' && window.localStorage.getItem('pacc.liveTerminal.height') === '200');
+  if (testid('terminal-reset-height')) { click(testid('terminal-reset-height')); await flush(100); }
+
+  const maximizeTerminal = testid('terminal-maximize-toggle');
+  if (maximizeTerminal) { click(maximizeTerminal); await flush(100); }
+  check('maximize expands the dock inline to 65vh without a floating overlay', testid('live-terminal-dock')?.style.height === `${Math.floor(window.innerHeight * 0.65)}px` && !window.document.querySelector('.fixed.inset-0'));
+  if (testid('terminal-maximize-toggle')) { click(testid('terminal-maximize-toggle')); await flush(100); }
+  check('restoring from maximize returns to the previously chosen height', testid('live-terminal-dock')?.style.height === '220px');
+  const collapseTerminal = testid('terminal-collapse-toggle');
+  if (collapseTerminal) { click(collapseTerminal); await flush(100); }
+  check('terminal collapses to a 36px header bar while retaining its saved content height', testid('live-terminal-dock')?.style.height === '36px' && !testid('live-terminal-log-body') && window.localStorage.getItem('pacc.liveTerminal.height') === '220');
+  if (testid('terminal-collapse-toggle')) { click(testid('terminal-collapse-toggle')); await flush(100); }
+  check('terminal expands back to its saved height', testid('live-terminal-dock')?.style.height === '220px' && !!testid('live-terminal-log-body'));
   check('Dashboard formats RUN-0007 batch as Run #7', bodyText().includes('Run #7'));
   check('AI root-cause toggle renders', /AI Root-Cause/i.test(bodyText()));
   check('KPI tiles render all six metrics with full labels', ['Discovered Tests','Pass Rate','Total Passed','Total Failed','Flaky / Skipped','Avg Duration'].every((t) => bodyText().includes(t)));
@@ -926,6 +966,11 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
     let ok = true;
     try { nav(label); await flush(); ok = marker.test(bodyText()); } catch { ok = false; }
     check(`${label} mounts`, ok);
+    if (label === 'Live Terminal') {
+      check('the dedicated terminal route fills the main workspace without mounting a second dock', !!testid('live-terminal-full-page') && !testid('live-terminal-dock-wrapper'));
+      nav('Dashboard'); await flush(500);
+      check('the dock reloads its saved height after leaving and returning to the route', testid('live-terminal-dock')?.style.height === '220px' && window.localStorage.getItem('pacc.liveTerminal.height') === '220');
+    }
     if (label === 'Execution Center' && isRunningFlag()) {
       check('Execution Center shows Stop Running Batch while running', bodyText().includes('Stop Running Batch'));
     }

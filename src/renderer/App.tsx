@@ -293,7 +293,7 @@ export default function App() {
         onSignOut={handleSignOut}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div className="flex h-screen flex-1 flex-col min-w-0 overflow-hidden">
         <header className="min-h-14 px-4 sm:px-5 py-2 bg-pw-slate/90 border-b border-pw-border flex flex-wrap gap-y-2 items-center justify-between shrink-0">
           <div className="flex items-center gap-3 min-w-0 flex-wrap">
             <span className="text-xs text-slate-400 hidden sm:inline">Active Framework:</span>
@@ -367,7 +367,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 min-h-0 overflow-y-auto">
           <React.Suspense fallback={<div className="flex min-h-[50vh] items-center justify-center p-6 text-xs text-slate-400" role="status" aria-live="polite">Loading page…</div>}>
           {route === 'dashboard' && (
             <DashboardPage
@@ -550,14 +550,16 @@ export default function App() {
         </main>
 
         {route !== 'terminal' && (
-          <LiveTerminalPanel
-            logs={logs}
-            isRunning={isRunning}
-            activeExecutionId={activeExecutionId}
-            autoExpandKey={terminalAutoExpandKey}
-            onClear={() => setLogs([])}
-            onStopExecution={() => window.pwControlCenter.stopExecution()}
-          />
+          <div data-testid="live-terminal-dock-wrapper" className="shrink-0 w-full border-t border-slate-800 bg-slate-950 z-20">
+            <LiveTerminalPanel
+              logs={logs}
+              isRunning={isRunning}
+              activeExecutionId={activeExecutionId}
+              autoExpandKey={terminalAutoExpandKey}
+              onClear={() => setLogs([])}
+              onStopExecution={() => window.pwControlCenter.stopExecution()}
+            />
+          </div>
         )}
       </div>
     </div>
