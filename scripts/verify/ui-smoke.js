@@ -247,6 +247,7 @@ class ResizeObserverStub {
 window.ResizeObserver = ResizeObserverStub;
 global.ResizeObserver = ResizeObserverStub;
 window.HTMLElement.prototype.scrollIntoView = function () {};
+window.confirm = () => true;
 window.scrollTo = () => {};
 const originalGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect;
 window.HTMLElement.prototype.getBoundingClientRect = function () {
@@ -277,6 +278,9 @@ const healingDownloadCalls = [];
 const healingHtmlOpenCalls = [];
 const agentContractReadCalls = [];
 const agentContractResetCalls = [];
+const agentContractUpgradeCalls = [];
+const agentCancelCalls = [];
+const agentProgressCbs = new Set();
 const agentConfigPayload = () => ({
   globalAi: { ...agentGlobalAi },
   configs: Object.fromEntries(
@@ -478,7 +482,11 @@ const mock = {
   saveAgentContract: async (_id, role, markdown) => ({ role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown, sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } }),
   resetAgentContract: async (projectId, role) => {
     agentContractResetCalls.push({ projectId, role });
-    return { role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown: '# Optimized v2 Contract', sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } };
+    return { role, title: `${role} agent`, relativePath: `.pacc/agents/${role}.md`, absolutePath: '', markdown: '# Elite v3 Contract', sections: {}, learnedRules: [], config: { role, provider: 'heuristic_offline', model: 'deterministic-project-analysis', endpoint: '' } };
+  },
+  upgradeAgentContracts: async (projectId) => {
+    agentContractUpgradeCalls.push({ projectId });
+    return { upgraded: 8, files: AGENT_ROLES.map((role) => `.pacc/agents/${role}.md`) };
   },
   saveAgentConfig: async (config) => ({ [config.role]: config }),
   getAgentConfigs: async () => agentConfigPayload(),
@@ -500,6 +508,7 @@ const mock = {
       overallVerdict: 'mixed',
       summary: 'One automation patch passed validation; a payment service defect needs product follow-up.',
       confidence: 0.92,
+      selfCritique: { passed: true, checks: ['evidence grounded'], issuesFound: [], correctionsMade: [] },
       cases: [
         {
           testTitle: 'checkout flow', specFile: 'tests/checkout.spec.ts', classification: 'automation_script_issue', issueType: 'strict_mode_collision',
@@ -520,9 +529,11 @@ const mock = {
         bundleFileName: 'healing-bundle-RUN-0007.zip', htmlReportAvailable: true, generatedAt: new Date().toISOString(),
       },
     } : null;
+    const isQueued = req.role === 'planner';
     return {
-      runId: req.role === 'healer' ? 'AGENT-HEALER-0003' : 'AGENT-TEST-0001',
-      projectId: req.projectId, kind: 'single', roles: [req.role], status: 'completed', startedAt: new Date().toISOString(), input: req.input,
+      runId: req.role === 'healer' ? 'AGENT-HEALER-0003' : req.role === 'planner' ? 'AGENT-QUEUED-0001' : 'AGENT-TEST-0001',
+      projectId: req.projectId, kind: 'single', roles: [req.role], status: isQueued ? 'queued' : 'completed', startedAt: new Date().toISOString(), input: req.input,
+      pipelineStages: ['grounding', 'reasoning', 'self_critique', 'verification', 'report'].map((id) => ({ id, status: isQueued ? 'pending' : 'completed', durationMs: isQueued ? undefined : 120, message: isQueued ? undefined : `${id} complete` })),
       ...(req.role === 'healer' ? { missionStages: [
         { id: 'inspect', status: 'completed', durationMs: 12, message: 'Latest batch inspected.' },
         { id: 'diagnose', status: 'completed', durationMs: 850, message: 'Forensic diagnosis complete.' },
@@ -530,10 +541,15 @@ const mock = {
         { id: 'validate', status: 'completed', durationMs: 1870, message: 'Targeted validation passed.' },
         { id: 'report', status: 'completed', durationMs: 70, message: 'Reports generated.' },
       ] } : {}),
-      steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: 'done', summary: 'Deterministic offline result.', confidence: 0.6, output: healerOutput || { summary: 'offline' } }],
+      steps: [{ index: 0, role: req.role, title: `${req.role} agent`, status: isQueued ? 'pending' : 'done', summary: isQueued ? '' : 'Deterministic offline result.', confidence: 0.6, output: healerOutput || { summary: 'offline' } }],
     };
   },
   runAgentWorkflow: async (req) => ({ runId: 'AGENT-TEST-0002', projectId: req.projectId, kind: 'chain', roles: req.roles, status: 'completed', startedAt: new Date().toISOString(), input: req.input, steps: req.roles.map((role, index) => ({ index, role, title: `${role} agent`, status: 'done', summary: `${role} done`, confidence: 0.5 })) }),
+  cancelAgentRun: async (projectId, runId) => {
+    agentCancelCalls.push({ projectId, runId });
+    agentProgressCbs.forEach((cb) => cb({ runId, projectId, stepIndex: 0, role: 'planner', phase: 'cancelled', message: 'Run stopped.', timestamp: new Date().toISOString() }));
+    return { ok: true, message: 'Cancellation requested.' };
+  },
   approveAgentRun: async () => ({ ok: true, message: 'Applied 1 file(s)', appliedFiles: ['pages/CheckoutPage.ts'], contractUpdated: true }),
   rejectAgentRun: async () => ({ ok: true, message: 'Rejection recorded', appliedFiles: [], contractUpdated: true }),
   downloadHealingReport: async (agentRunId, kind) => {
@@ -541,7 +557,7 @@ const mock = {
     return { ok: true, message: `Downloaded ${kind} for ${agentRunId}.` };
   },
   openHealingHtmlReport: async (batchId) => { healingHtmlOpenCalls.push(batchId); return true; },
-  onAgentProgress: () => () => {},
+  onAgentProgress: (cb) => { agentProgressCbs.add(cb); return () => agentProgressCbs.delete(cb); },
   onAgentStream: (cb) => { agentStreamCbs.add(cb); return () => agentStreamCbs.delete(cb); },
   listProposals: async () => proposalList,
   analyzeBatchFailures: async () => [FAILURE],
@@ -1204,6 +1220,10 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   // AI Agent Hub (lazy route chunk)
   nav('AI Agent Hub'); await flush(800);
   check('AI Agent Hub mounts', /AI Agent Hub/.test(bodyText()) && /Agent contracts/.test(bodyText()));
+  const upgradeContractsButton = testid('agent-upgrade-all-contracts');
+  check('Agent Hub exposes the explicit Upgrade All Contracts to Elite v3 action', !!upgradeContractsButton && /Upgrade All Contracts to Elite v3/.test(upgradeContractsButton.textContent || ''));
+  if (upgradeContractsButton) { click(upgradeContractsButton); await flush(150); }
+  check('Elite v3 action calls the project-scoped upgrade bridge and reports completion', agentContractUpgradeCalls.some((call) => call.projectId === 'p1') && /Upgraded 8 role contracts to Elite v3/.test(testid('agent-contract-upgrade-notice')?.textContent || ''));
   check('all eight agent contracts are selectable', ['explorer', 'analyst', 'planner', 'generator', 'reviewer', 'triager', 'healer', 'optimizer'].every((r) => bodyText().toLowerCase().includes(r)));
   check('no role selection shows neither settings nor Markdown and performs no contract fetch', !!testid('agent-contract-hidden') && !testid('agent-contract-content') && !testid('agent-config-row') && agentContractReadCalls.length === 0);
   const initialHealerRoleTab = testid('agent-role-healer');
@@ -1211,7 +1231,7 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   check(
     'selecting healer shows provider/model settings and a closed contract badge without fetching Markdown',
     !!testid('agent-config-row') && !!testid('agent-provider-select') && !!testid('agent-model-override') &&
-      !!testid('agent-open-contract') && /\.pacc\/agents\/healer\.md/.test(testid('agent-open-contract')?.textContent || '') &&
+      !!testid('agent-open-contract') && !!testid('agent-contract-badge') && /\.pacc\/agents\/healer\.md/.test(testid('agent-open-contract')?.textContent || '') &&
       !testid('agent-contract-details') && !testid('agent-contract-content') && agentContractReadCalls.length === 0
   );
   const openHealerContract = testid('agent-open-contract');
@@ -1282,6 +1302,19 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
 
   // Healer run result card — classification, validation/diff and report controls.
   nav('AI Agent Hub'); await flush(800);
+  const queuedRoleSelect = testid('agent-single-role-select');
+  if (queuedRoleSelect) setSelectValue(queuedRoleSelect, 'planner');
+  await flush(100);
+  const runPlannerButton = findButton('Run planner');
+  if (runPlannerButton) click(runPlannerButton);
+  await flush(150);
+  check('Run Agent immediately focuses the active stream and displays the five pipeline stages', !!testid('agent-run-control') && !!testid('agent-run-stream') && document.activeElement === testid('agent-run-control-anchor') && ['grounding', 'reasoning', 'self_critique', 'verification', 'report'].every((stage) => !!testid(`agent-pipeline-stage-${stage}`)));
+  const stopRunButton = testid('agent-stop-run');
+  check('queued agent run exposes a prominent Stop Run action and elapsed/token counters', !!stopRunButton && /Stop Run/.test(stopRunButton.textContent || '') && !!testid('agent-run-timer') && !!testid('agent-run-token-count'));
+  if (stopRunButton) click(stopRunButton);
+  await flush(100);
+  check('Stop Run routes cancellation through the project/run bridge', agentCancelCalls.some((call) => call.projectId === 'p1' && call.runId === 'AGENT-QUEUED-0001') && !testid('agent-stop-run') && /cancelled/i.test(testid('agent-run-control')?.textContent || ''));
+
   const healerRoleSelect = testid('agent-single-role-select');
   if (healerRoleSelect) setSelectValue(healerRoleSelect, 'healer');
   await flush(100);
@@ -1313,8 +1346,8 @@ const flush = async (ms = 400) => { const t0 = Date.now(); while (Date.now() - t
   const healerContractBadge = testid('agent-open-contract');
   if (healerContractBadge) { click(healerContractBadge); await flush(100); }
   check('clicking the healer contract badge fetches and displays its Markdown', !!testid('agent-contract-details') && !!testid('agent-contract-content') && agentContractReadCalls.length === healerReadsBeforeSelection + 1 && agentContractReadCalls.at(-1)?.role === 'healer');
-  const resetHealerContractButton = testid('agent-reset-healer-contract-v2');
-  check('Mission Control exposes the optimized healer contract reset', !!resetHealerContractButton && /Reset to Optimized v2 Contract/.test(resetHealerContractButton.textContent || ''));
+  const resetHealerContractButton = testid('agent-reset-healer-contract-v3');
+  check('Mission Control exposes the Elite v3 healer contract reset', !!resetHealerContractButton && /Reset to Elite v3 Contract/.test(resetHealerContractButton.textContent || ''));
   if (resetHealerContractButton) { click(resetHealerContractButton); await flush(100); }
   check('the healer contract reset button invokes its project-scoped bridge', agentContractResetCalls.some((call) => call.projectId === 'p1' && call.role === 'healer'));
   const closeResetHealerContract = testid('agent-hide-contract');

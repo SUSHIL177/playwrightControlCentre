@@ -33,6 +33,9 @@ import {
   AgentHubState,
   AgentMissionStageId,
   AgentMissionStageSnapshot,
+  AgentPipelineStageId,
+  AgentPipelineStageSnapshot,
+  AgentPipelineStageStatus,
   AgentProgressEvent,
   AgentStreamEvent,
   AgentProvider,
@@ -98,10 +101,22 @@ const statusTone = (status: AgentRunResult['status']): string => {
       return 'bg-slate-700/60 text-slate-300 border-slate-500/50';
     case 'running':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+    case 'queued':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/40';
+    case 'interrupted':
+      return 'bg-slate-700/60 text-slate-300 border-slate-500/50';
     default:
       return 'bg-slate-700/40 text-slate-300 border-pw-border';
   }
 };
+
+const PIPELINE_STAGE_LABELS: Array<{ id: AgentPipelineStageId; title: string }> = [
+  { id: 'grounding', title: 'Grounding' },
+  { id: 'reasoning', title: 'Reasoning' },
+  { id: 'self_critique', title: 'Self-Critique' },
+  { id: 'verification', title: 'Verification' },
+  { id: 'report', title: 'Report' },
+];
 
 const MISSION_STAGE_LABELS: Array<{ id: AgentMissionStageId; title: string }> = [
   { id: 'inspect', title: 'Inspect latest batch & source' },
@@ -110,6 +125,8 @@ const MISSION_STAGE_LABELS: Array<{ id: AgentMissionStageId; title: string }> = 
   { id: 'validate', title: 'Isolated Playwright validation' },
   { id: 'report', title: 'PDF / HTML reports' },
 ];
+
+const isActiveAgentRun = (run?: AgentRunResult | null): boolean => run?.status === 'queued' || run?.status === 'running';
 
 const durationLabel = (durationMs?: number): string => {
   if (!Number.isFinite(durationMs)) return '—';
@@ -279,6 +296,114 @@ const HealingResultCard: React.FC<HealingResultCardProps> = ({ output, runId, ac
   );
 };
 
+interface AgentRunControlProps {
+  runId: string;
+  run: AgentRunResult | null;
+  live: boolean;
+  elapsedMs: number;
+  stages: AgentPipelineStageSnapshot[];
+  progress: AgentProgressEvent[];
+  streams: AgentStreamEvent[];
+  abortBusy: boolean;
+  onStop: () => void;
+}
+
+const AgentRunControl: React.FC<AgentRunControlProps> = ({ runId, run, live, elapsedMs, stages, progress, streams, abortBusy, onStop }) => {
+  const runEvents = progress.filter((event) => event.runId === runId);
+  const runStreams = streams.filter((event) => event.runId === runId);
+  const latestStream = runStreams.at(-1);
+  const activeAttempt = latestStream?.attempt;
+  const activeRole = latestStream?.role;
+  const activePipelineStage = latestStream?.pipelineStageId;
+  const currentStream = activeRole
+    ? runStreams.filter((event) => event.role === activeRole && event.attempt === activeAttempt && event.pipelineStageId === activePipelineStage)
+    : [];
+  const currentText = currentStream.slice(-250).map((event) => event.chunk).join('');
+  const latestStatus = [...runEvents].reverse().find((event) => event.phase === 'response' && !event.outputStream);
+  const latestRoleEvent = [...runEvents].reverse().find((event) => event.phase === 'start' || event.phase === 'response');
+  const roleLabel = latestStream?.role || latestRoleEvent?.role || run?.steps.find((step) => step.status === 'running')?.role;
+  const status = run?.runId === runId ? run.status : live ? 'running' : 'queued';
+  const tokenCount = latestStream?.tokenCount ?? 0;
+  const elapsedStream = latestStream?.elapsedMs;
+  const providerModel = latestStream ? `${latestStream.provider} / ${latestStream.model}` : '';
+
+  return (
+    <section
+      className="bg-pw-panel border border-indigo-500/45 rounded-xl p-4 space-y-4 shadow-lg shadow-indigo-950/20"
+      data-testid="agent-run-control"
+      data-run-id={runId}
+      tabIndex={-1}
+      aria-label="Active agent run stream and pipeline stages"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <Activity className={`w-4 h-4 text-indigo-300 ${live ? 'animate-pulse' : ''}`} /> Active Run Stream
+          </h2>
+          <p className="mt-1 text-[10px] font-mono text-slate-500 truncate">{runId} · {run?.roles.join(' → ') || roleLabel || 'agent'}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`px-2 py-1 rounded border text-[9px] uppercase font-bold ${statusTone(status)}`}>{String(status).replace(/_/g, ' ')}</span>
+          <span className="inline-flex items-center gap-1.5 rounded border border-pw-border bg-black/25 px-2.5 py-1 text-[10px] text-slate-200" data-testid="agent-run-timer">
+            <Clock className="w-3 h-3 text-sky-300" /> {durationLabel(elapsedMs)} elapsed
+          </span>
+          <span className="rounded border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[10px] font-mono text-sky-100" data-testid="agent-run-token-count">
+            ~{tokenCount} tokens
+          </span>
+          {live && (
+            <button
+              type="button"
+              onClick={onStop}
+              disabled={abortBusy}
+              data-testid="agent-stop-run"
+              className="inline-flex items-center gap-2 rounded-lg border border-rose-400/70 bg-rose-600 px-4 py-2 text-[11px] font-extrabold uppercase tracking-wide text-white shadow-md shadow-rose-950/40 hover:bg-rose-500 disabled:cursor-wait disabled:opacity-60"
+            >
+              {abortBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Square className="w-3.5 h-3.5 fill-current" />}
+              {abortBusy ? 'Stopping…' : 'Stop Run'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2" data-testid="agent-pipeline-stepper">
+        {PIPELINE_STAGE_LABELS.map((stage, index) => {
+          const snapshot = stages.find((item) => item.id === stage.id) || { id: stage.id, status: 'pending' as const };
+          return (
+            <div key={stage.id} className={`min-w-0 rounded-lg border p-2.5 space-y-1.5 ${stageTone(snapshot.status)}`} data-testid={`agent-pipeline-stage-${stage.id}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[9px] uppercase tracking-wider opacity-70">Stage {index + 1}</span>
+                <span className="text-[9px] font-bold uppercase">{snapshot.status}</span>
+              </div>
+              <div className="text-[11px] leading-snug font-semibold">{stage.title}</div>
+              <div className="text-[9px] font-mono opacity-80">{durationLabel(snapshot.durationMs)}</div>
+              {snapshot.message && <div className="text-[9px] leading-snug opacity-80 line-clamp-2" title={snapshot.message}>{snapshot.message}</div>}
+            </div>
+          );
+        })}
+      </div>
+
+      <section className="min-w-0 rounded-xl border border-sky-500/25 bg-black/25 overflow-hidden" data-testid="agent-run-stream">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-pw-border bg-slate-900/60 px-3 py-2">
+          <h3 className="text-[10px] font-bold uppercase tracking-wider text-sky-200 flex items-center gap-1.5">
+            <Bot className="w-3.5 h-3.5" /> {roleLabel ? `${roleLabel} · ${activePipelineStage?.replace('_', ' ') || 'live output'}` : 'Live output'}
+          </h3>
+          <div className="flex items-center gap-2 text-[9px] font-mono text-slate-400">
+            {providerModel && <span>{providerModel}</span>}
+            {elapsedStream !== undefined && <span>stream {durationLabel(elapsedStream)}</span>}
+          </div>
+        </div>
+        <pre className="max-h-80 min-h-36 overflow-auto whitespace-pre-wrap break-words p-3 text-[10px] leading-relaxed text-slate-200 font-mono" data-testid="agent-run-stream-output">
+          {currentText || latestStatus?.message || (live ? 'Grounding project evidence… waiting for the first streamed response.' : 'No streamed response was recorded for this run.')}
+        </pre>
+        <div className="flex items-center justify-between gap-2 border-t border-pw-border px-3 py-1.5 text-[9px] text-slate-500">
+          <span>{runEvents.length} progress event(s)</span>
+          <span>{latestStream ? `${latestStream.role} · attempt ${latestStream.attempt}` : 'Waiting for model stream'}</span>
+        </div>
+      </section>
+    </section>
+  );
+};
+
 interface AgentMissionControlProps {
   runId: string;
   run: AgentRunResult | null;
@@ -354,7 +479,7 @@ const AgentMissionControl: React.FC<AgentMissionControlProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 text-[10px] font-bold text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
             >
               {abortBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Square className="w-3 h-3 fill-current" />}
-              {abortBusy ? 'Abort requested…' : 'Abort run'}
+              {abortBusy ? 'Stop requested…' : 'Stop run'}
             </button>
           )}
         </div>
@@ -442,6 +567,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   const [contractDirty, setContractDirty] = useState(false);
   const [savingContract, setSavingContract] = useState(false);
   const [resettingContract, setResettingContract] = useState(false);
+  const [upgradingContracts, setUpgradingContracts] = useState(false);
+  const [contractUpgradeNotice, setContractUpgradeNotice] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   /** Global engine + resolved per-role configs (inheritance applied). */
   const [agentConfigs, setAgentConfigs] = useState<AgentConfigsPayload | null>(null);
@@ -458,6 +585,9 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
   const [run, setRun] = useState<AgentRunResult | null>(null);
   const [progress, setProgress] = useState<AgentProgressEvent[]>([]);
   const [streamEvents, setStreamEvents] = useState<AgentStreamEvent[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const runControlRef = useRef<HTMLDivElement | null>(null);
   const [missionRunId, setMissionRunId] = useState<string | null>(null);
   const [missionNow, setMissionNow] = useState(Date.now());
   const [abortBusy, setAbortBusy] = useState(false);
@@ -522,8 +652,12 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
         await openContract(openContractRole, true);
       }
       if (hub.runs[0] && !run) {
-        setRun(hub.runs[0]);
-        setMissionRunId(hub.runs[0].roles.includes('healer') ? hub.runs[0].runId : null);
+        const latestRun = hub.runs[0];
+        setRun(latestRun);
+        activeRunIdRef.current = latestRun.runId;
+        setActiveRunId(latestRun.runId);
+        setRunning(isActiveAgentRun(latestRun));
+        setMissionRunId(latestRun.roles.includes('healer') ? latestRun.runId : null);
       }
     } catch (err: any) {
       setError(err?.message || 'Could not load the agent hub for this project.');
@@ -538,6 +672,13 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     setContractDraft('');
     setContractDirty(false);
     setContractLoading(false);
+    activeRunIdRef.current = null;
+    setActiveRunId(null);
+    setMissionRunId(null);
+    setRun(null);
+    setRunning(false);
+    setProgress([]);
+    setStreamEvents([]);
     void load(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id]);
@@ -547,7 +688,18 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     const unsubscribe = window.pwControlCenter.onAgentProgress((event: AgentProgressEvent) => {
       if (!event) return;
       setProgress((prev) => [...prev.slice(-499), event]);
-      if (event.role === 'healer' || event.stageId) setMissionRunId(event.runId);
+      if (event.role === 'healer') setMissionRunId(event.runId);
+      if (activeRunIdRef.current === event.runId) {
+        if (event.phase === 'done' || event.phase === 'step_error' || event.phase === 'cancelled') {
+          setRunning(false);
+          const terminalStatus = event.phase === 'cancelled'
+            ? 'cancelled'
+            : event.phase === 'step_error'
+              ? 'failed'
+              : /awaiting approval/i.test(event.message) ? 'awaiting_approval' : 'completed';
+          setRun((prev) => prev?.runId === event.runId ? { ...prev, status: terminalStatus, finishedAt: event.timestamp } : prev);
+        } else if (event.phase === 'queued' || event.phase === 'start') setRunning(true);
+      }
     });
     return () => {
       try { unsubscribe?.(); } catch { /* ignore */ }
@@ -565,6 +717,45 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
       try { unsubscribe?.(); } catch { /* ignore */ }
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeRunId) return;
+    activeRunIdRef.current = activeRunId;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = runControlRef.current;
+      panel?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      panel?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeRunId]);
+
+  useEffect(() => {
+    if (!running || !activeRunId || !project) return;
+    let disposed = false;
+    let polling = false;
+    const pollRun = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const hub = await window.pwControlCenter.getAgentHub(project.id);
+        if (disposed) return;
+        setState(hub);
+        const freshRun = hub.runs.find((entry) => entry.runId === activeRunId);
+        if (freshRun) {
+          setRun(freshRun);
+          const stillActive = isActiveAgentRun(freshRun);
+          setRunning(stillActive);
+        }
+      } catch { /* progress events remain the primary live-update path */ }
+      finally { polling = false; }
+    };
+    const timer = window.setInterval(() => { void pollRun(); }, 750);
+    void pollRun();
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [running, activeRunId, project?.id]);
 
   useEffect(() => {
     if (!running) return;
@@ -626,6 +817,28 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
+  const upgradeAllContracts = async () => {
+    if (!project || upgradingContracts) return;
+    if (!window.confirm('Upgrade all eight .pacc/agents contracts to the built-in Elite v3 baselines? Custom role instructions will be replaced; learned project memory is preserved.')) return;
+    setUpgradingContracts(true);
+    setContractUpgradeNotice('');
+    setError(null);
+    try {
+      const result = await window.pwControlCenter.upgradeAgentContracts(project.id);
+      contractRequestId.current += 1;
+      setOpenContractRole(null);
+      setActiveContract(null);
+      setContractDraft('');
+      setContractDirty(false);
+      await load(false);
+      setContractUpgradeNotice(`Upgraded ${result.upgraded} role contracts to Elite v3.`);
+    } catch (err: any) {
+      setError(err?.message || 'Could not upgrade the agent contracts.');
+    } finally {
+      setUpgradingContracts(false);
+    }
+  };
+
   const resetHealerContract = async () => {
     if (!project || selectedRole !== 'healer' || openContractRole !== 'healer') return;
     const requestId = contractRequestId.current;
@@ -662,13 +875,14 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     }
   };
 
-  const abortAgentRun = async () => {
-    if (!project || !missionRunId || !running) return;
+  const stopAgentRun = async () => {
+    const runId = activeRunIdRef.current || activeRunId;
+    if (!project || !runId || !running) return;
     setAbortBusy(true);
     setError(null);
     try {
-      const result = await window.pwControlCenter.abortAgentRun(project.id, missionRunId);
-      if (!result?.ok) setError(result?.message || 'No active run was found to abort.');
+      const result = await window.pwControlCenter.cancelAgentRun(project.id, runId);
+      if (!result?.ok) setError(result?.message || 'No active run was found to stop.');
     } catch (err: any) {
       setError(err?.message || 'Could not request cancellation.');
     } finally {
@@ -684,6 +898,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     setProgress([]);
     setStreamEvents([]);
     setMissionRunId(null);
+    setActiveRunId(null);
+    activeRunIdRef.current = null;
     setRun(null);
     setFeedback('');
     setActiveDiff(null);
@@ -703,15 +919,17 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
               roles: preset.roles,
               input: taskInput.trim() || 'Run the pipeline on the current state of this project.',
             });
+      activeRunIdRef.current = result.runId;
+      setActiveRunId(result.runId);
       setRun(result);
+      setRunning(isActiveAgentRun(result));
       setMissionRunId(result.roles.includes('healer') ? result.runId : null);
       setState((prev) => (prev ? { ...prev, runs: [result, ...prev.runs.filter((r) => r.runId !== result.runId)] } : prev));
       const firstDiff = result.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
       if (firstDiff >= 0) setActiveDiff({ stepIndex: firstDiff, fileIndex: 0 });
     } catch (err: any) {
-      setError(err?.message || 'The agent run failed.');
-    } finally {
       setRunning(false);
+      setError(err?.message || 'The agent run failed.');
     }
   };
 
@@ -797,6 +1015,35 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
     run && activeDiff
       ? run.steps[activeDiff.stepIndex]?.fileChanges?.[activeDiff.fileIndex] ?? null
       : null;
+
+  const selectedActiveRun = activeRunId
+    ? run?.runId === activeRunId ? run : state?.runs.find((entry) => entry.runId === activeRunId) ?? null
+    : null;
+  const activeRunEvents = activeRunId ? progress.filter((event) => event.runId === activeRunId) : [];
+  const activeRunStreams = activeRunId ? streamEvents.filter((event) => event.runId === activeRunId) : [];
+  const activeRunStart = selectedActiveRun?.startedAt || activeRunEvents[0]?.timestamp || activeRunStreams[0]?.timestamp;
+  const activeRunEnd = selectedActiveRun?.finishedAt || (!running ? activeRunEvents.at(-1)?.timestamp : undefined);
+  const activeRunElapsedMs = activeRunStart
+    ? Math.max(0, (activeRunEnd ? Date.parse(activeRunEnd) : missionNow) - Date.parse(activeRunStart))
+    : 0;
+  const pipelineStages: AgentPipelineStageSnapshot[] = PIPELINE_STAGE_LABELS.map(({ id }) => {
+    const saved = selectedActiveRun?.pipelineStages?.find((snapshot) => snapshot.id === id);
+    const events = activeRunEvents.filter((event) => event.pipelineStageId === id);
+    const stateEvent = [...events].reverse().find((event) => event.pipelineStageStatus);
+    const lastEvent = events.at(-1);
+    const status = stateEvent?.pipelineStageStatus || saved?.status || 'pending';
+    const startedAt = stateEvent?.pipelineStageStartedAt || saved?.startedAt;
+    const finishedAt = stateEvent?.pipelineStageFinishedAt || saved?.finishedAt;
+    const durationMs = stateEvent?.pipelineStageDurationMs ?? saved?.durationMs ?? (status === 'running' && startedAt ? Math.max(0, missionNow - Date.parse(startedAt)) : undefined);
+    return {
+      id,
+      status,
+      ...(startedAt ? { startedAt } : {}),
+      ...(finishedAt ? { finishedAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(lastEvent?.message || saved?.message ? { message: lastEvent?.message || saved?.message } : {}),
+    };
+  });
 
   const missionEvents = missionRunId ? progress.filter((event) => event.runId === missionRunId) : [];
   const missionStreams = missionRunId ? streamEvents.filter((event) => event.runId === missionRunId && event.role === 'healer') : [];
@@ -932,6 +1179,20 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <Workflow className="w-4 h-4 text-indigo-400" /> Agent contracts
             </h2>
+            <div className="flex items-center gap-2">
+              {contractUpgradeNotice && <span className="text-[10px] text-emerald-300" role="status" data-testid="agent-contract-upgrade-notice">{contractUpgradeNotice}</span>}
+              <button
+                type="button"
+                onClick={() => void upgradeAllContracts()}
+                disabled={upgradingContracts}
+                data-testid="agent-upgrade-all-contracts"
+                title="Replace all eight project agent contracts with their Elite v3 baselines; learned project memory is retained."
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/50 bg-indigo-500/15 px-3 py-1.5 text-[10px] font-bold text-indigo-100 hover:bg-indigo-500/25 disabled:cursor-wait disabled:opacity-50"
+              >
+                {upgradingContracts ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {upgradingContracts ? 'Upgrading…' : 'Upgrade All Contracts to Elite v3'}
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -1097,7 +1358,8 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                 className="inline-flex items-center gap-2 rounded-lg border border-pw-border bg-slate-900/70 px-3 py-2 text-[11px] font-mono text-sky-200 hover:border-indigo-400/60 hover:bg-slate-800 disabled:opacity-50"
               >
                 <FileCode2 className="h-3.5 w-3.5" />
-                📄 {selectedContractPath} — View / Edit Contract
+                <span data-testid="agent-contract-badge" className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5">📄 {selectedContractPath}</span>
+                <span>View / Edit Contract</span>
               </button>
 
               {selectedContractIsOpen && contractLoading && (
@@ -1130,12 +1392,12 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                           type="button"
                           onClick={() => void resetHealerContract()}
                           disabled={resettingContract || savingContract}
-                          data-testid="agent-reset-healer-contract-v2"
-                          title="Replace this project’s healer markdown with the optimized forensic contract v2"
+                          data-testid="agent-reset-healer-contract-v3"
+                          title="Replace this project’s healer Markdown with the Elite v3 forensic contract"
                           className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 text-amber-100 text-[11px] font-semibold flex items-center gap-1.5"
                         >
                           {resettingContract ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                          Reset to Optimized v2 Contract
+                          Reset to Elite v3 Contract
                         </button>
                       )}
                       <button
@@ -1296,6 +1558,9 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
                     key={r.runId}
                     onClick={() => {
                       setRun(r);
+                      activeRunIdRef.current = r.runId;
+                      setActiveRunId(r.runId);
+                      setRunning(isActiveAgentRun(r));
                       setMissionRunId(r.roles.includes('healer') ? r.runId : null);
                       setDecision(null);
                       const firstDiff = r.steps.findIndex((s) => (s.fileChanges?.length ?? 0) > 0);
@@ -1315,11 +1580,27 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
         </section>
       </div>
 
+      {activeRunId && (
+        <div ref={runControlRef} tabIndex={-1} className="scroll-mt-4 outline-none" data-testid="agent-run-control-anchor">
+          <AgentRunControl
+            runId={activeRunId}
+            run={selectedActiveRun}
+            live={running && selectedActiveRun?.runId === activeRunId}
+            elapsedMs={activeRunElapsedMs}
+            stages={pipelineStages}
+            progress={progress}
+            streams={streamEvents}
+            abortBusy={abortBusy}
+            onStop={() => void stopAgentRun()}
+          />
+        </div>
+      )}
+
       {missionRunId && (
         <AgentMissionControl
           runId={missionRunId}
           run={selectedMissionRun}
-          live={running}
+          live={running && activeRunId === missionRunId}
           elapsedMs={missionElapsedMs}
           provider={missionProvider}
           model={missionModel}
@@ -1328,7 +1609,7 @@ export const AgentHubPage: React.FC<AgentHubPageProps> = ({ project, onRefreshDa
           progress={progress}
           streams={streamEvents}
           abortBusy={abortBusy}
-          onAbort={() => void abortAgentRun()}
+          onAbort={() => void stopAgentRun()}
           actionBusy={healingReportAction}
           notice={healingReportNotice}
           onDownload={(kind) => void downloadHealingReport(missionRunId, kind)}

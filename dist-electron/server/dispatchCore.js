@@ -261,6 +261,8 @@ function createDispatch(services, hooks) {
                 return services.agents.saveContract(args[0], args[1], args[2]);
             case 'resetAgentContract':
                 return services.agents.resetContract(args[0], args[1]);
+            case 'upgradeAgentContracts':
+                return services.agents.upgradeAllContracts(args[0]);
             case 'saveAgentConfig':
                 return services.agents.saveRoleConfig(args[0]);
             case 'getAgentConfigs':
@@ -273,6 +275,8 @@ function createDispatch(services, hooks) {
                 return services.agents.runWorkflow(args[0], hooks.emitEvent);
             case 'abortAgentRun':
                 return services.agents.abortRun(args[0], args[1]);
+            case 'cancelAgentRun':
+                return services.agents.cancelAgentRun(args[0], args[1]);
             case 'approveAgentRun':
                 return services.agents.approve(args[0], hooks.emitEvent);
             case 'rejectAgentRun':

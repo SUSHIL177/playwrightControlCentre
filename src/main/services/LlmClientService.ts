@@ -35,8 +35,12 @@ export interface CallConfiguredLlmRequest {
   maxTokens?: number;
   json?: boolean;
   signal?: AbortSignal;
-  /** Override the global `settings.aiTimeoutMs` for this request. */
+  /** Agent run id used to bind cancellation to the active run controller. */
+  runId?: string;
+  /** Override the global `settings.aiTimeoutMs` for this request (never exceeds 120 seconds). */
   timeoutMs?: number;
+  /** Test hook; production defaults to the required 30-second idle-byte watchdog. */
+  streamIdleTimeoutMs?: number;
   /** Receives provider text deltas and the one-based attempt number. */
   onTokenChunk?: (chunk: string, meta: { attempt: number }) => void;
   /** Observability hook for the single automatic retry. */
@@ -78,22 +82,33 @@ const INHERIT_VALUES = new Set(['', 'inherit', 'default', 'global', 'auto']);
 interface AttemptSignal {
   signal: AbortSignal;
   timedOut: () => boolean;
+  idleTimedOut: () => boolean;
+  abortForIdle: () => void;
   cleanup: () => void;
 }
 
-function createAttemptSignal(parent: AbortSignal | undefined, timeoutMs: number): AttemptSignal {
+const HARD_REQUEST_DEADLINE_MS = 120_000;
+const STREAM_IDLE_TIMEOUT_MS = 30_000;
+
+function createAttemptSignal(parent: AbortSignal | undefined, timeoutMs: number, idleTimeoutMs: number): AttemptSignal {
   const controller = new AbortController();
   let expired = false;
+  let idleExpired = false;
   const abortFromParent = () => controller.abort(parent?.reason);
   if (parent?.aborted) abortFromParent();
   else parent?.addEventListener('abort', abortFromParent, { once: true });
   const timer = setTimeout(() => {
     expired = true;
-    controller.abort(new Error(`AI request timed out after ${timeoutMs} ms.`));
+    controller.abort(new Error(`AI request exceeded the ${timeoutMs} ms hard deadline.`));
   }, timeoutMs);
   return {
     signal: controller.signal,
     timedOut: () => expired,
+    idleTimedOut: () => idleExpired,
+    abortForIdle: () => {
+      idleExpired = true;
+      controller.abort(new Error(`AI stream received no bytes for ${idleTimeoutMs} ms.`));
+    },
     cleanup: () => {
       clearTimeout(timer);
       parent?.removeEventListener('abort', abortFromParent);
@@ -114,7 +129,25 @@ function isInherit(value: LlmProviderOverride | string | null | undefined): bool
 }
 
 export class LlmClientService {
+  /** One cooperative cancellation controller per active agent run. */
+  private readonly activeRunControllers = new Map<string, AbortController>();
+
   constructor(private readonly settingsService: SettingsService) {}
+
+  registerAgentRun(runId: string, controller: AbortController): void {
+    this.activeRunControllers.set(runId, controller);
+  }
+
+  cancelAgentRun(runId: string): boolean {
+    const controller = this.activeRunControllers.get(runId);
+    if (!controller || controller.signal.aborted) return false;
+    controller.abort(new Error('Agent run cancelled by user.'));
+    return true;
+  }
+
+  releaseAgentRun(runId: string): void {
+    this.activeRunControllers.delete(runId);
+  }
 
   /** Resolve the provider/model/credential for a call without making a network request. */
   resolveTarget(request: Partial<Pick<CallConfiguredLlmRequest, 'overrideProvider' | 'overrideBaseUrl' | 'overrideModel'>> = {}): LlmTarget {
@@ -208,26 +241,35 @@ export class LlmClientService {
    */
   async callConfiguredLlm(request: CallConfiguredLlmRequest): Promise<LlmCallResult> {
     let target = this.resolveTarget(request);
-    const configuredTimeout = request.timeoutMs ?? this.settingsService.getSettings().aiTimeoutMs ?? 180_000;
-    const timeoutMs = Number.isFinite(configuredTimeout) ? Math.max(1_000, Math.min(600_000, Math.floor(configuredTimeout))) : 180_000;
+    const configuredTimeout = request.timeoutMs ?? this.settingsService.getSettings().aiTimeoutMs ?? HARD_REQUEST_DEADLINE_MS;
+    const timeoutMs = Number.isFinite(configuredTimeout)
+      ? Math.max(1_000, Math.min(HARD_REQUEST_DEADLINE_MS, Math.floor(configuredTimeout)))
+      : HARD_REQUEST_DEADLINE_MS;
+    const idleTimeoutMs = Number.isFinite(request.streamIdleTimeoutMs)
+      ? Math.max(1, Math.min(STREAM_IDLE_TIMEOUT_MS, Math.floor(request.streamIdleTimeoutMs!)))
+      : STREAM_IDLE_TIMEOUT_MS;
+    const parentSignal = request.signal ?? (request.runId ? this.activeRunControllers.get(request.runId)?.signal : undefined);
     let sameTargetAttempt = 0;
     let attemptNumber = 0;
     let fallbackUsed = false;
+    let compactRetry = false;
 
     while (true) {
       attemptNumber += 1;
       const attempt = attemptNumber;
-      const timed = createAttemptSignal(request.signal, timeoutMs);
+      const timed = createAttemptSignal(parentSignal, timeoutMs, idleTimeoutMs);
       try {
         const result = await chatCompletion({
           settings: target.settings,
           apiKey: target.apiKey,
-          system: request.systemPrompt,
-          user: request.userPrompt,
+          system: compactRetry ? String(request.systemPrompt || '').slice(0, 4_000) : request.systemPrompt,
+          user: compactRetry ? String(request.userPrompt || '').slice(0, 8_000) : request.userPrompt,
           json: request.json,
           temperature: request.temperature,
-          maxTokens: request.maxTokens,
+          maxTokens: compactRetry ? Math.min(request.maxTokens ?? 1_024, 1_024) : request.maxTokens,
           signal: timed.signal,
+          streamIdleTimeoutMs: idleTimeoutMs,
+          onStreamIdleTimeout: timed.abortForIdle,
           ...(request.onTokenChunk
             ? { onTokenChunk: (chunk: string) => request.onTokenChunk?.(chunk, { attempt }) }
             : {}),
@@ -245,42 +287,57 @@ export class LlmClientService {
           ...(result.finishReason ? { finishReason: result.finishReason } : {}),
         };
       } catch (error: any) {
-        const callerAborted = Boolean(request.signal?.aborted);
-        const timeout = !callerAborted && (timed.timedOut() || isAbortError(error));
+        const callerAborted = Boolean(parentSignal?.aborted);
+        const idleTimeout = timed.idleTimedOut();
+        const timeout = !callerAborted && (timed.timedOut() || idleTimeout || isAbortError(error));
         const status = Number.isFinite(Number(error?.status)) ? Number(error.status) : undefined;
         const retryable = timeout || isRetryableStatus(status);
         if (callerAborted) throw error;
 
-        // Keep the existing single retry for 429/502/503 and request timeouts. A fallback is
-        // deliberately attempted only after that retry and only for the requested 429/503 cases.
+        const fallbackProfile = this.settingsService.getFallbackAiProfile(this.settingsService.getSettings().activeAiProfileId);
+        const fallback = this.targetFromFallback(fallbackProfile);
+        // A stream that stopped sending bytes fails over immediately rather than burning a
+        // second 30-second idle window on the same free/cloud gateway.
+        if (idleTimeout && !fallbackUsed && fallback?.available) {
+          target = fallback;
+          fallbackUsed = true;
+          sameTargetAttempt = 0;
+          const message = `AI stream was idle for ${idleTimeoutMs} ms; switching immediately to saved fallback profile “${fallbackProfile?.name || 'fallback'}”.`;
+          try { request.onRetry?.({ attempt: attemptNumber + 1, timeout: true, message }); } catch { /* telemetry must not affect the call */ }
+          continue;
+        }
+
+        // One active-profile retry remains for transient overload/deadline errors. Idle streams
+        // without a configured fallback receive a compact retry with a smaller context/output.
         if (!fallbackUsed && sameTargetAttempt === 0 && retryable) {
           sameTargetAttempt = 1;
-          const message = timeout
-            ? `LLM request timed out after ${timeoutMs} ms; retrying the active profile once.`
-            : error?.message || `AI gateway returned HTTP ${status}; retrying the active profile once.`;
+          compactRetry = timeout;
+          const message = idleTimeout
+            ? `Stream idle watchdog fired after ${idleTimeoutMs} ms; retrying once with a compact request.`
+            : timeout
+              ? `LLM request exceeded ${timeoutMs} ms; retrying the active profile once.`
+              : error?.message || `AI gateway returned HTTP ${status}; retrying the active profile once.`;
           try { request.onRetry?.({ attempt: attemptNumber + 1, timeout, status, message }); } catch { /* telemetry must not affect the call */ }
           await new Promise<void>((resolve) => setTimeout(resolve, 250));
           continue;
         }
 
-        if (!fallbackUsed && (status === 429 || status === 503)) {
-          const profile = this.settingsService.getFallbackAiProfile(this.settingsService.getSettings().activeAiProfileId);
-          const fallback = this.targetFromFallback(profile);
-          if (fallback?.available) {
-            target = fallback;
-            fallbackUsed = true;
-            sameTargetAttempt = 0;
-            const message = `Active AI profile remained overloaded (HTTP ${status}) after one retry; switching once to saved fallback profile “${profile?.name || 'fallback'}”.`;
-            try { request.onRetry?.({ attempt: attemptNumber + 1, timeout: false, status, message }); } catch { /* telemetry must not affect the call */ }
-            await new Promise<void>((resolve) => setTimeout(resolve, 100));
-            continue;
-          }
+        if (!fallbackUsed && (status === 429 || status === 503) && fallback?.available) {
+          target = fallback;
+          fallbackUsed = true;
+          sameTargetAttempt = 0;
+          const message = `Active AI profile remained overloaded (HTTP ${status}) after one retry; switching once to saved fallback profile “${fallbackProfile?.name || 'fallback'}”.`;
+          try { request.onRetry?.({ attempt: attemptNumber + 1, timeout: false, status, message }); } catch { /* telemetry must not affect the call */ }
+          await new Promise<void>((resolve) => setTimeout(resolve, 100));
+          continue;
         }
 
         if (timeout) {
-          const finalError: any = new Error(`LLM request timed out after ${timeoutMs} ms across ${attemptNumber} attempt(s).`);
+          const finalError: any = new Error(idleTimeout
+            ? `AI stream remained idle for ${idleTimeoutMs} ms across ${attemptNumber} attempt(s).`
+            : `LLM request exceeded ${timeoutMs} ms across ${attemptNumber} attempt(s).`);
           finalError.name = 'TimeoutError';
-          finalError.code = 'AI_REQUEST_TIMEOUT';
+          finalError.code = idleTimeout ? 'AI_STREAM_IDLE_TIMEOUT' : 'AI_REQUEST_TIMEOUT';
           throw finalError;
         }
         throw error;

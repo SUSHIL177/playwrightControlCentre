@@ -444,6 +444,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC.AGENT_RESET_CONTRACT, (_, projectId: string, role: string) => {
     return agentOrchestrator.resetContract(projectId, role as any);
   });
+  ipcMain.handle(IPC.AGENT_UPGRADE_ALL_CONTRACTS, (_, projectId: string) => agentOrchestrator.upgradeAllContracts(projectId));
   ipcMain.handle(IPC.AGENT_SAVE_CONFIG, (_, config) => {
     return agentOrchestrator.saveRoleConfig(config);
   });
@@ -457,6 +458,7 @@ function registerIpcHandlers(): void {
     return agentOrchestrator.runWorkflow(request, (channel, payload) => emitAgentEvent(event, channel, payload));
   });
   ipcMain.handle(IPC.AGENT_ABORT, (_, projectId: string, runId: string) => agentOrchestrator.abortRun(projectId, runId));
+  ipcMain.handle(IPC.AGENT_CANCEL, (_, projectId: string, runId: string) => agentOrchestrator.cancelAgentRun(projectId, runId));
   ipcMain.handle(IPC.AGENT_APPROVE, (event, request) => {
     return agentOrchestrator.approve(request, (_channel, payload) => emitAgentEvent(event, 'agent:progress-event', payload));
   });
@@ -512,6 +514,7 @@ function registerIpcHandlers(): void {
 
 app.whenReady().then(async () => {
   await initDb();
+  agentOrchestrator.interruptStaleRuns();
   registerIpcHandlers();
   bridgeServer.start(17890);
   schedulerReportService.initPersistedSchedules(() => mainWindow);

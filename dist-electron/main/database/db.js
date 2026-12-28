@@ -48,6 +48,17 @@ class PersistentSqliteDB {
                 if (this.transactionDepth === 0)
                     this.flush();
             },
+            /** Execute a small write now but defer the synchronous sql.js snapshot flush. */
+            runDeferred: (...params) => {
+                const stmt = this.rawDb.prepare(sql);
+                try {
+                    stmt.bind(params);
+                    stmt.step();
+                }
+                finally {
+                    stmt.free();
+                }
+            },
             get: (...params) => {
                 const stmt = this.rawDb.prepare(sql);
                 try {
@@ -492,6 +503,21 @@ function runMigrations(db) {
       started_at TEXT NOT NULL,
       ended_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS agent_runs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      roles TEXT NOT NULL,
+      status TEXT NOT NULL,
+      input TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      result_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_project_started ON agent_runs(project_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_runs_status ON agent_runs(status);
 
   `);
     // Runtime self-healing was removed — drop its telemetry table on installs that created it.

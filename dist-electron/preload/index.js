@@ -88,6 +88,7 @@ const controlCenterAPI = {
     getAgentContract: (projectId, role) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_GET_CONTRACT, projectId, role),
     saveAgentContract: (projectId, role, markdown) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
     resetAgentContract: (projectId, role) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RESET_CONTRACT, projectId, role),
+    upgradeAgentContracts: (projectId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_UPGRADE_ALL_CONTRACTS, projectId),
     saveAgentConfig: (config) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_SAVE_CONFIG, config),
     /** Global engine + per-role resolved configs (inheritance applied). */
     getAgentConfigs: () => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_GET_CONFIGS),
@@ -96,6 +97,7 @@ const controlCenterAPI = {
     runAgent: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN, request),
     runAgentWorkflow: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_RUN_WORKFLOW, request),
     abortAgentRun: (projectId, runId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_ABORT, projectId, runId),
+    cancelAgentRun: (projectId, runId) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_CANCEL, projectId, runId),
     approveAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_APPROVE, request),
     rejectAgentRun: (request) => electron_1.ipcRenderer.invoke(ipcChannels_1.IPC.AGENT_REJECT, request),
     /** Copies a generated healing PDF or bundle to a user-selected path in Electron. */
