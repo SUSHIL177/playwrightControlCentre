@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
-import ts from 'typescript-legacy';
+import ts from 'typescript';
 import { randomUUID as uuidv4 } from 'crypto';
 import treeKill from 'tree-kill';
 import { getDb, getLatestBatchRow, listFailureRowsForBatch } from '../database/db';
@@ -916,7 +916,10 @@ async function scanProjectInventory(root: string, anchors: string[] = []): Promi
       const source = ts.createSourceFile(relative, code, ts.ScriptTarget.Latest, true, /\.tsx?$/.test(relative) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
       const visit = (node: ts.Node) => {
         if (ts.isClassDeclaration(node) && node.name) {
-          const methods = node.members.filter(ts.isMethodDeclaration).map((method) => method.name && ts.isIdentifier(method.name) ? method.name.text : '').filter(Boolean);
+          const methods = node.members
+            .filter((member: ts.ClassElement) => ts.isMethodDeclaration(member))
+            .map((method: ts.ClassElement) => ts.isMethodDeclaration(method) && method.name && ts.isIdentifier(method.name) ? method.name.text : '')
+            .filter(Boolean);
           symbols.add(`class ${node.name.text}${methods.length ? ` { ${methods.slice(0, 18).join(', ')} }` : ''} — ${relative}`);
         } else if ((ts.isFunctionDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) && node.name) {
           symbols.add(`${ts.SyntaxKind[node.kind].replace('Declaration', '').toLowerCase()} ${node.name.text} — ${relative}`);

@@ -43,8 +43,16 @@ export default defineConfig({
           if (!id.includes('node_modules')) return;
           if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
           if (id.includes('lucide-react')) return 'vendor-icons';
-          if (id.includes('react-dom') || id.includes('react/')) return 'vendor-react';
-          return 'vendor-misc';
+          if (
+            id.includes('/react/') ||
+            id.includes('\\react\\') ||
+            id.includes('/react-dom/') ||
+            id.includes('\\react-dom\\') ||
+            id.includes('/scheduler/') ||
+            id.includes('\\scheduler\\')
+          ) {
+            return 'vendor-react';
+          }
         },
       },
     },
