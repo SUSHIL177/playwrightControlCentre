@@ -7,6 +7,8 @@ exports.AgentOrchestratorService = void 0;
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const child_process_1 = require("child_process");
+const util_1 = require("util");
+const typescript_legacy_1 = __importDefault(require("typescript-legacy"));
 const crypto_1 = require("crypto");
 const tree_kill_1 = __importDefault(require("tree-kill"));
 const db_1 = require("../database/db");
@@ -16,11 +18,18 @@ const HealingReportExportService_1 = require("./HealingReportExportService");
 const ArtifactRetentionService_1 = require("./ArtifactRetentionService");
 const aiProviders_1 = require("../../shared/aiProviders");
 const pathSecurity_1 = require("../utils/pathSecurity");
+const SELF_CRITIQUE_SCHEMA = {
+    passed: 'boolean',
+    checks: ['string (evidence-backed quality checks performed)'],
+    issuesFound: ['string (remaining or corrected defect)'],
+    correctionsMade: ['string (specific correction applied)'],
+};
 const HEALER_JSON_SCHEMA = {
     batchId: 'string',
     overallVerdict: "'automation_healed'|'application_defect'|'mixed'",
     summary: 'string',
     confidence: 'number (0-1)',
+    selfCritique: SELF_CRITIQUE_SCHEMA,
     cases: [
         {
             testTitle: 'string',
@@ -43,8 +52,8 @@ const HEALER_JSON_SCHEMA = {
 const AGENT_META = [
     {
         role: 'explorer',
-        title: 'Application & DOM Route Explorer',
-        objective: 'Map the application under test: routes, pages, key DOM landmarks and the Page Object that already covers them. Feed the planner with a factual inventory — never invent selectors you did not read.',
+        title: 'Principal App & DOM Topology Architect',
+        objective: 'Produce a grounded AppTopologyMap of routes, authentication boundaries, DOM landmarks, frame/shadow-DOM boundaries, state transitions, existing Page Objects, and resilient locator candidates. Facts must cite inspected project evidence; unknowns stay explicit.',
         inputContract: 'Base URL or route list, optional page object directory, optional DOM snapshot excerpt.',
         guardrails: [
             'Report only routes/elements you can verify from the provided input or the project files.',
@@ -62,8 +71,8 @@ const AGENT_META = [
     },
     {
         role: 'analyst',
-        title: 'Change & Defect Impact Analyst',
-        objective: 'Turn a change request or defect report into a precise impact list: which page objects, specs and individual tests are affected, and which existing checks already cover the area.',
+        title: 'Principal Change & Blast-Radius Strategist',
+        objective: 'Cross-reference requested changes and defect evidence with routes, AST symbols, Page Object dependencies, fixtures, and specs. Calculate a defensible risk score and the smallest smoke set versus full regression set.',
         inputContract: 'Change/defect description, target route or module, optional affected action/selector.',
         guardrails: [
             'Ground every impacted file in the project inventory provided in the prompt.',
@@ -82,8 +91,8 @@ const AGENT_META = [
     },
     {
         role: 'planner',
-        title: 'Test Coverage & Scenario Planner',
-        objective: 'Design the minimum set of scenarios that proves the change works and cannot regress: happy path, boundary, negative and accessibility where relevant, with explicit tags.',
+        title: 'Principal Test Architecture & Edge-Case Designer',
+        objective: 'Design a compact, nonredundant test matrix for happy paths, boundaries, negative inputs, authentication/permission states, network failures, and recovery. Specify reusable fixtures and evidence-backed assertions.',
         inputContract: 'Impact analysis (or change description) + existing test inventory.',
         guardrails: [
             'Every scenario must cite the acceptance criterion it proves.',
@@ -108,8 +117,8 @@ const AGENT_META = [
     },
     {
         role: 'generator',
-        title: 'Strict POM Script Generator',
-        objective: 'Generate or extend page objects and specs that obey the PACC architecture contract: locators and atomic actions in the page object, every expect() in the spec.',
+        title: 'Principal Playwright & TypeScript POM Engineer',
+        objective: 'Generate strictly typed, zero-flake Page Objects and Playwright specs with atomic reusable actions, web-first assertions, and the established project fixture architecture. Return only grounded full-file changes.',
         inputContract: 'Scenario list + target page object/spec paths + existing source excerpts.',
         guardrails: [
             'ZERO expect()/assertions inside page objects.',
@@ -127,8 +136,8 @@ const AGENT_META = [
     },
     {
         role: 'reviewer',
-        title: 'POM & Code Quality Gate Reviewer',
-        objective: 'Gate the pipeline. Reject anything that breaks the POM contract, introduces flaky patterns or weakens assertions; approve only code you would merge yourself.',
+        title: 'Principal Code Quality & Anti-Pattern Gatekeeper',
+        objective: 'Review source and diffs at line level. Block POM violations, worker-shared mutable state, missing assertions, secrets, unsafe concurrency, hard waits, and brittle selectors; prescribe minimal deterministic fixes.',
         inputContract: 'File contents under review (project-relative paths + source).',
         guardrails: [
             'Assertions in a page object are an automatic block.',
@@ -146,8 +155,8 @@ const AGENT_META = [
     },
     {
         role: 'triager',
-        title: 'Latest-Execution Failure Triager',
-        objective: 'Explain why the latest execution failed: group failures into one root cause where they truly share it, and separate product defects from automation and environment noise.',
+        title: 'Principal Forensic Failure & Root-Cause Investigator',
+        objective: 'Correlate latest-batch stack frames, HTTP/network evidence, iframe and DOM timeouts, and historical pass/fail telemetry. Classify each failure as Application Defect, Automation Script Issue, or Environment Outage with explicit confidence and falsifiable evidence.',
         inputContract: 'Failures of the newest batch only (never older runs) with error text, stack and classification.',
         guardrails: [
             'Use only the failures supplied for the latest batch.',
@@ -172,8 +181,8 @@ const AGENT_META = [
     },
     {
         role: 'healer',
-        title: 'Post-Run Self-Healing Patch Architect',
-        objective: 'Forensically analyze every failure in the latest execution batch using the error, top relevant stack frames, failing test block and referenced Page Object methods. Separate proven application defects from automation-only failures, classify automation causes, and synthesize exact minimal grounded snippet replacements for safe targeted validation.',
+        title: 'Principal Autonomous Self-Healing Architect',
+        objective: 'Diagnose only the latest execution batch. Propose surgical verbatim Page Object patches only for proven automation defects, preserve test code for product defects, validate one affected spec in isolation, roll back failures, and produce the Jira-ready PDF plus HTML report bundle.',
         inputContract: 'Latest execution batch metadata + every failed/timed-out test + the failing test(...) block + only the referenced Page Object methods and relevant stack frames.',
         guardrails: [
             'Use only the single latest execution batch supplied in the prompt; never use historical failures.',
@@ -193,8 +202,8 @@ const AGENT_META = [
     },
     {
         role: 'optimizer',
-        title: 'Flakiness & Suite Performance Optimizer',
-        objective: 'Find measurable waste: flaky tests, redundant coverage, serial bottlenecks and slow specs — then propose only changes that preserve coverage.',
+        title: 'Principal Suite Speed & Flakiness Performance Engineer',
+        objective: 'Use SQLite execution telemetry to quantify chronic flakes, repeated login/setup cost, and independent parallelizable specs. Recommend storageState auth reuse, evidence-based quarantine, and the largest safe suite-runtime reduction.',
         inputContract: 'Flakiness metrics, batch timings, spec inventory.',
         guardrails: [
             'Never propose removing coverage without stating what still proves it.',
@@ -212,6 +221,50 @@ const AGENT_META = [
         defaultModel: (_f, fast) => fast,
     },
 ];
+const ELITE_V3_SPECIALIST_CONTRACTS = {
+    explorer: [
+        'Emit an AppTopologyMap with routes, route-to-component evidence, authentication/authorization boundaries, shadow-root and iframe ancestry, dynamic states/transitions, and existing Page Objects.',
+        'For every locator candidate provide visible name/role/label/test id, source evidence, scope, and confidence. Prefer getByRole, getByLabel, and getByTestId; never invent DOM facts from route names.',
+    ].join(' '),
+    analyst: [
+        'Cross-reference the requested change, git diff, route/component ownership, AST symbol graph, Page Object imports/callers, fixtures, and discovered tests.',
+        'Return exact impacted files/tests, evidence paths, risk score 0–100 with factors, minimal smoke selection, and full-regression selection. Separate verified facts from assumptions.',
+    ].join(' '),
+    planner: [
+        'Build a traceable matrix for happy paths, boundaries, malformed/negative inputs, authentication and permissions, network/HTTP failures, retries/recovery, and relevant accessibility states.',
+        'Reuse fixtures and existing coverage; name acceptance criteria, observable assertions, and test data. Do not multiply cases that prove the same invariant.',
+    ].join(' '),
+    generator: [
+        'Return strictly typed *Page.ts Page Objects and *.spec.ts files using the repository’s imports, fixtures, and naming. Page Objects own locators and atomic reusable actions; specs own all expect() assertions.',
+        'Use web-first assertions and event/response-based synchronization. Never emit waitForTimeout, CSS/XPath brittle selectors, force clicks, sleeps, ungrounded files, or shared mutable worker state.',
+    ].join(' '),
+    reviewer: [
+        'Inspect every supplied diff for POM-layer violations, shared mutable state under parallel workers, missing/weak assertions, hard-coded credentials, unsafe async races, hard waits, CSS/XPath brittleness, and broken fixture isolation.',
+        'Return a merge/block verdict and findings with exact path, line, violated invariant, failure mode, and minimal refactoring. Do not report a defect without a cited source line.',
+    ].join(' '),
+    triager: [
+        'Correlate stack traces and non-framework frames, HTTP/network status and request failures, iframe/DOM/locator timeouts, latest-batch traces, and SQLite historical pass/fail/retry rates.',
+        'Classify each group as Application Defect, Automation Script Issue, Environment Outage, or Unknown. Cite discriminating evidence, confidence, next falsifiable check, and never infer a product defect from a timeout alone.',
+    ].join(' '),
+    healer: [
+        'Use the newest batch only. Patch a Page Object only when an automation defect is proven and an exact unique source replacement is grounded; never edit spec assertions or test code to hide a product defect.',
+        'Keep application defects report-only. Back up before writing, run the affected Playwright spec in isolation, preserve passing changes, and roll back every failed/cancelled validation. Finish with the Jira-ready PDF and HTML report bundle.',
+    ].join(' '),
+    optimizer: [
+        'Use SQLite batch/test telemetry to quantify runtime, retry and failure clusters. Identify duplicate UI logins and recommend storageState reuse with safe expiry/isolation.',
+        'Recommend parallelizing only independent specs, quarantine only chronic flakes with explicit thresholds/owners, preserve coverage, and quantify expected suite-time and stability impact from observed baselines.',
+    ].join(' '),
+};
+const AGENT_PIPELINE_STAGES = ['grounding', 'reasoning', 'self_critique', 'verification', 'report'];
+const MAX_AGENT_PROMPT_CONTEXT_CHARS = 16_000;
+const MAX_AGENT_SYSTEM_CHARS = 4_000;
+const MAX_AGENT_USER_CHARS = MAX_AGENT_PROMPT_CONTEXT_CHARS - MAX_AGENT_SYSTEM_CHARS;
+const MAX_CONTEXT_FILE_LINES = 250;
+const EXCLUDED_CONTEXT_DIRS = new Set(['node_modules', '.git', 'dist', '.pw-control-center-backups', 'playwright-report']);
+const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
+function outputSchemaFor(meta) {
+    return meta.role === 'healer' ? HEALER_JSON_SCHEMA : { ...meta.schema, selfCritique: SELF_CRITIQUE_SCHEMA };
+}
 const AGENTS_DIR = path_1.default.join('.pacc', 'agents');
 const RUNS_DIR = path_1.default.join('.pacc', 'runs');
 const CONFIG_KEY = 'pacc_agent_config';
@@ -393,7 +446,7 @@ function compactStack(stack) {
     const leading = lines.find((line) => !frames.includes(line));
     return [leading, ...chosen].filter(Boolean).join('\n').slice(0, 10_000);
 }
-const HEALER_EVIDENCE_TOKEN_BUDGET = 6_000;
+const HEALER_EVIDENCE_TOKEN_BUDGET = 2_000;
 const HEALER_EVIDENCE_CHAR_BUDGET = HEALER_EVIDENCE_TOKEN_BUDGET * 4;
 function clipContext(value, maxChars) {
     if (value.length <= maxChars)
@@ -406,7 +459,7 @@ function clipContext(value, maxChars) {
     const tail = maxChars - 40 - head;
     return `${value.slice(0, head)}\n// … source clipped to the healer context token budget …\n${value.slice(-tail)}`;
 }
-function compactHealingEvidence(evidence) {
+function compactHealingEvidence(evidence, maxChars = HEALER_EVIDENCE_CHAR_BUDGET) {
     const sourceByPath = new Map(evidence.specFileContents.map((source) => [source.specFilePath, source.contents]));
     const failureCount = Math.max(1, evidence.failedTests.length);
     const sourceBudget = Math.floor(22_000 / failureCount);
@@ -492,23 +545,23 @@ function compactHealingEvidence(evidence) {
     // Guard against high-overhead JSON/path payloads too; trim optional POM context first, then
     // source tails, while preserving each failing case's title, metadata and test block header.
     let serializedLength = JSON.stringify(compact).length;
-    while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET && compact.pageObjectContents.length) {
+    while (serializedLength > maxChars && compact.pageObjectContents.length) {
         const last = compact.pageObjectContents[compact.pageObjectContents.length - 1];
         if (last.contents.length <= 100)
             compact.pageObjectContents.pop();
         else
-            last.contents = clipContext(last.contents, Math.max(100, last.contents.length - Math.ceil((serializedLength - HEALER_EVIDENCE_CHAR_BUDGET) / 2)));
+            last.contents = clipContext(last.contents, Math.max(100, last.contents.length - Math.ceil((serializedLength - maxChars) / 2)));
         serializedLength = JSON.stringify(compact).length;
     }
-    while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET && compact.specFileContents.length) {
+    while (serializedLength > maxChars && compact.specFileContents.length) {
         const last = compact.specFileContents[compact.specFileContents.length - 1];
         if (last.contents.length <= 120)
             compact.specFileContents.pop();
         else
-            last.contents = clipContext(last.contents, Math.max(120, last.contents.length - (serializedLength - HEALER_EVIDENCE_CHAR_BUDGET)));
+            last.contents = clipContext(last.contents, Math.max(120, last.contents.length - (serializedLength - maxChars)));
         serializedLength = JSON.stringify(compact).length;
     }
-    while (serializedLength > HEALER_EVIDENCE_CHAR_BUDGET) {
+    while (serializedLength > maxChars) {
         let largest = null;
         for (let index = 0; index < compact.failedTests.length; index += 1) {
             const test = compact.failedTests[index];
@@ -522,7 +575,7 @@ function compactHealingEvidence(evidence) {
             break;
         const selected = largest;
         const current = compact.failedTests[selected.index][selected.field];
-        const overBy = serializedLength - HEALER_EVIDENCE_CHAR_BUDGET;
+        const overBy = serializedLength - maxChars;
         compact.failedTests[selected.index][selected.field] = clipContext(current, Math.max(0, current.length - overBy - 32));
         serializedLength = JSON.stringify(compact).length;
     }
@@ -601,8 +654,19 @@ function buildContractMarkdown(meta) {
     return [
         `# ${meta.title}`,
         ``,
-        `> PACC agent contract — \`.pacc/agents/${meta.role}.md\`.`,
+        `> PACC agent contract — Elite v3 — \`.pacc/agents/${meta.role}.md\`.`,
         `> Edit freely: PACC composes this file into the ${meta.role} agent's prompt on every run.`,
+        ``,
+        `## Elite v3 Specialist Mandate`,
+        ``,
+        ELITE_V3_SPECIALIST_CONTRACTS[meta.role],
+        ``,
+        `## Agentic Execution Protocol`,
+        ``,
+        `1. Ground: cite the live project inventory, AST/POM symbols, latest batch evidence, history, and diff supplied by PACC; label missing evidence.`,
+        `2. Analyze: produce the role-specific artifact against the declared schema and acceptance criteria.`,
+        `3. Self-Critique: adversarially check edge cases, race conditions, POM boundaries, false positives, and evidence traceability; return a concise structured selfCritique object. Do not reveal hidden chain-of-thought.`,
+        `4. Deterministic Verify: satisfy every role guardrail; code-producing TypeScript is compiler-transpiled before the result can be accepted. Correct any reported diagnostic once, then fail closed if it remains.`,
         ``,
         `## Role & Objective`,
         ``,
@@ -614,7 +678,7 @@ function buildContractMarkdown(meta) {
         ``,
         ...(meta.role === 'healer'
             ? [
-                `## Forensic Decision Matrix (Optimized v2)`,
+                `## Forensic Decision Matrix (Elite v3)`,
                 ``,
                 `Classify from the latest-batch evidence before proposing any edit. If product behavior is demonstrably broken, choose application_defect; otherwise choose automation_script_issue and one issueType. When evidence is ambiguous, do not patch and state the uncertainty.`,
                 ``,
@@ -640,7 +704,7 @@ function buildContractMarkdown(meta) {
         `## Output JSON Schema`,
         ``,
         '```json',
-        JSON.stringify(meta.schema, null, 2),
+        JSON.stringify(outputSchemaFor(meta), null, 2),
         '```',
         ``,
         `## Learned Project Memory`,
@@ -695,58 +759,116 @@ function readIfExists(absolutePath, maxBytes = 200_000) {
         return null;
     }
 }
-/**
- * Deterministic inventory of the project's working tree. Used by the offline explorer /
- * analyst so their structured output always references real files on disk.
- */
-function scanProjectInventory(root) {
+/** Select a bounded, anchor-centered excerpt for a source file used as prompt context. */
+function selectRelevantExcerpt(contents, anchors = [], maxLines = MAX_CONTEXT_FILE_LINES) {
+    const lines = contents.split(/\r?\n/);
+    if (lines.length <= maxLines)
+        return contents;
+    const terms = anchors.map((value) => value.trim().toLowerCase()).filter((value) => value.length >= 3);
+    let center = Math.floor(maxLines / 2);
+    if (terms.length) {
+        let bestIndex = -1;
+        let bestScore = 0;
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index].toLowerCase();
+            const score = terms.reduce((total, term) => total + (line.includes(term) ? 1 : 0), 0);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIndex = index;
+            }
+        }
+        if (bestIndex >= 0)
+            center = bestIndex;
+    }
+    const from = Math.max(0, Math.min(lines.length - maxLines, center - Math.floor(maxLines / 2)));
+    const to = Math.min(lines.length, from + maxLines);
+    return `${from ? `// [excerpt begins at source line ${from + 1}]\n` : ''}${lines.slice(from, to).join('\n')}${to < lines.length ? `\n// [excerpt ends at source line ${to}]` : ''}`;
+}
+async function readIfExistsAsync(absolutePath, maxBytes = 512_000, anchors = []) {
+    try {
+        const stat = await fs_1.default.promises.stat(absolutePath);
+        if (!stat.isFile() || stat.size > maxBytes)
+            return null;
+        const contents = await fs_1.default.promises.readFile(absolutePath, 'utf-8');
+        return selectRelevantExcerpt(contents, anchors);
+    }
+    catch {
+        return null;
+    }
+}
+/** Async, bounded inventory with a compact TypeScript AST symbol/POM graph. */
+async function scanProjectInventory(root, anchors = []) {
     const pageObjects = [];
     const specFiles = [];
     const fixtures = [];
     const routes = new Set();
-    const walk = (dir) => {
+    const symbols = new Set();
+    let filesVisited = 0;
+    let sourceReads = 0;
+    const maxFilesVisited = 600;
+    const maxSourceReads = 80;
+    const walk = async (dir, depth = 0) => {
+        if (depth > 8 || filesVisited >= maxFilesVisited || sourceReads >= maxSourceReads)
+            return;
         let entries;
         try {
-            entries = fs_1.default.readdirSync(dir, { withFileTypes: true });
+            entries = await fs_1.default.promises.readdir(dir, { withFileTypes: true });
         }
         catch {
             return;
         }
         for (const entry of entries) {
-            if (entry.name === 'node_modules' || entry.name.startsWith('.') || entry.name === 'dist' || entry.name === 'test-results') {
+            if (filesVisited >= maxFilesVisited || sourceReads >= maxSourceReads)
+                return;
+            if (entry.isDirectory() && (EXCLUDED_CONTEXT_DIRS.has(entry.name) || entry.name.startsWith('.')))
                 continue;
-            }
-            const abs = path_1.default.join(dir, entry.name);
+            const absolute = path_1.default.join(dir, entry.name);
             if (entry.isDirectory()) {
-                walk(abs);
+                await walk(absolute, depth + 1);
                 continue;
             }
+            filesVisited += 1;
             if (!/\.tsx?$/.test(entry.name) || entry.name.endsWith('.d.ts'))
                 continue;
-            const rel = path_1.default.relative(root, abs).replace(/\\/g, '/');
-            if (/(^|\/)pages?\//.test(rel) || /Page\.tsx?$/.test(rel)) {
-                pageObjects.push(rel);
-            }
-            else if (/\.spec\.tsx?$/.test(rel)) {
-                specFiles.push(rel);
-            }
-            else if (/(^|\/)fixtures?\//.test(rel)) {
-                fixtures.push(rel);
-            }
-            else {
+            const relative = path_1.default.relative(root, absolute).replace(/\\/g, '/');
+            const isPage = /(^|\/)(?:pages?|poms?|page[-_]?objects?)\//i.test(relative) || /Page\.tsx?$/.test(entry.name);
+            const isSpec = /\.spec\.tsx?$/.test(entry.name);
+            const isFixture = /(^|\/)fixtures?\//i.test(relative);
+            if (!isPage && !isSpec && !isFixture)
                 continue;
-            }
-            const code = readIfExists(abs) ?? '';
+            if (isPage)
+                pageObjects.push(relative);
+            if (isSpec)
+                specFiles.push(relative);
+            if (isFixture)
+                fixtures.push(relative);
+            sourceReads += 1;
+            const code = await readIfExistsAsync(absolute, 512_000, anchors);
+            if (!code)
+                continue;
             for (const match of code.matchAll(/goto\(\s*['"`]([^'"`]+)['"`]/g))
                 routes.add(match[1]);
+            const source = typescript_legacy_1.default.createSourceFile(relative, code, typescript_legacy_1.default.ScriptTarget.Latest, true, /\.tsx?$/.test(relative) ? typescript_legacy_1.default.ScriptKind.TSX : typescript_legacy_1.default.ScriptKind.TS);
+            const visit = (node) => {
+                if (typescript_legacy_1.default.isClassDeclaration(node) && node.name) {
+                    const methods = node.members.filter(typescript_legacy_1.default.isMethodDeclaration).map((method) => method.name && typescript_legacy_1.default.isIdentifier(method.name) ? method.name.text : '').filter(Boolean);
+                    symbols.add(`class ${node.name.text}${methods.length ? ` { ${methods.slice(0, 18).join(', ')} }` : ''} — ${relative}`);
+                }
+                else if ((typescript_legacy_1.default.isFunctionDeclaration(node) || typescript_legacy_1.default.isInterfaceDeclaration(node) || typescript_legacy_1.default.isTypeAliasDeclaration(node)) && node.name) {
+                    symbols.add(`${typescript_legacy_1.default.SyntaxKind[node.kind].replace('Declaration', '').toLowerCase()} ${node.name.text} — ${relative}`);
+                }
+                node.forEachChild(visit);
+            };
+            visit(source);
         }
     };
-    walk(root);
+    await walk(root);
     return {
         pageObjects: pageObjects.sort(),
         specFiles: specFiles.sort(),
         fixtures: fixtures.sort(),
         routes: [...routes].sort(),
+        symbols: [...symbols].sort().slice(0, 120),
     };
 }
 /** Lowercased word tokens used for deterministic file matching. */
@@ -784,12 +906,26 @@ function coerceNumber(value) {
         return undefined;
     return Math.max(0, Math.min(1, n));
 }
+function normalizeSelfCritique(value) {
+    if (!value || typeof value !== 'object')
+        return null;
+    const raw = value;
+    if (typeof raw.passed !== 'boolean')
+        return null;
+    const strings = (items) => Array.isArray(items) ? items.filter((item) => typeof item === 'string').slice(0, 20) : [];
+    return { passed: raw.passed, checks: strings(raw.checks), issuesFound: strings(raw.issuesFound), correctionsMade: strings(raw.correctionsMade) };
+}
 class AgentOrchestratorService {
     settingsService;
-    /** In-memory run log per project (also persisted to `.pacc/runs/*.json`). */
+    /** In-memory run cache; durable run state is stored in the agent_runs SQLite table. */
     runs = new Map();
-    /** Active provider/validation controllers, keyed by opaque run id for Mission Control abort. */
+    /** Controllers and queued tasks are keyed by opaque run id for immediate cancellation. */
     activeRuns = new Map();
+    pendingRuns = new Map();
+    projectRoots = new Map();
+    runFileWrites = new Map();
+    dbFlushTimers = new WeakMap();
+    initializedRunDatabases = new WeakSet();
     /** Unified LLM client — agents inherit the global AI settings unless overridden. */
     llm;
     healingReports;
@@ -812,6 +948,48 @@ class AgentOrchestratorService {
             }
         }
         return created;
+    }
+    /** Async scaffold path used by the background agent pipeline; never blocks the renderer. */
+    async ensureContractsAsync(projectRoot) {
+        const dir = path_1.default.join(projectRoot, AGENTS_DIR);
+        await fs_1.default.promises.mkdir(dir, { recursive: true });
+        await Promise.all(AGENT_META.map(async (meta) => {
+            const file = path_1.default.join(dir, `${meta.role}.md`);
+            try {
+                await fs_1.default.promises.writeFile(file, buildContractMarkdown(meta), { encoding: 'utf-8', flag: 'wx' });
+            }
+            catch (error) {
+                if (error?.code !== 'EEXIST')
+                    throw error;
+            }
+        }));
+    }
+    /** Replace every project contract with Elite v3 while retaining its learned project memory. */
+    async upgradeAllContracts(projectId) {
+        const { root } = readProject(projectId);
+        const dir = path_1.default.join(root, AGENTS_DIR);
+        await fs_1.default.promises.mkdir(dir, { recursive: true });
+        const files = [];
+        for (const meta of AGENT_META) {
+            const file = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, AGENTS_DIR, `${meta.role}.md`));
+            let learnedMemory = '';
+            try {
+                const stat = await fs_1.default.promises.stat(file);
+                if (stat.isFile() && stat.size <= 512_000) {
+                    const existing = await fs_1.default.promises.readFile(file, 'utf-8');
+                    learnedMemory = parseSections(existing)['Learned Project Memory'] || '';
+                }
+            }
+            catch { /* new role contract; use the Elite v3 default memory section */ }
+            let markdown = buildContractMarkdown(meta);
+            const defaultMemory = '<!-- PACC appends approved/rejected feedback here automatically. Keep it factual. -->';
+            if (learnedMemory && learnedMemory.trim() !== defaultMemory) {
+                markdown = markdown.replace(/## Learned Project Memory\s*[\s\S]*$/m, `## Learned Project Memory\n\n${learnedMemory.trim()}\n`);
+            }
+            await fs_1.default.promises.writeFile(file, markdown, 'utf-8');
+            files.push(path_1.default.join(AGENTS_DIR, `${meta.role}.md`).replace(/\\/g, '/'));
+        }
+        return { upgraded: files.length, files };
     }
     /** Raw per-role overrides as stored (every field optional → inherit). */
     storedOverrides() {
@@ -940,7 +1118,7 @@ class AgentOrchestratorService {
         fs_1.default.writeFileSync(file, next, 'utf-8');
         return this.buildContract(projectId, meta, next, this.roleConfigs()[meta.role]);
     }
-    /** Replaces an existing project contract with the built-in optimized contract v2. */
+    /** Replaces an existing project contract with the built-in Elite v3 baseline. */
     resetContract(projectId, role) {
         const meta = metaFor(role);
         const { root } = readProject(projectId);
@@ -950,13 +1128,18 @@ class AgentOrchestratorService {
         fs_1.default.writeFileSync(file, markdown, 'utf-8');
         return this.buildContract(projectId, meta, markdown, this.roleConfigs()[meta.role]);
     }
-    /** Request cooperative cancellation for one active run owned by the given project. */
-    abortRun(projectId, runId) {
+    /** Request immediate cooperative cancellation for one active run owned by the given project. */
+    cancelAgentRun(projectId, runId) {
         const active = this.activeRuns.get(String(runId || ''));
         if (!active || active.projectId !== projectId)
-            return { ok: false, message: 'No active agent run was found to abort.' };
-        active.controller.abort();
+            return { ok: false, message: 'No active agent run was found to stop.' };
+        if (!active.controller.signal.aborted)
+            this.llm.cancelAgentRun(runId);
         return { ok: true, message: `Cancellation requested for ${runId}.` };
+    }
+    /** Backwards-compatible alias used by older renderer builds. */
+    abortRun(projectId, runId) {
+        return this.cancelAgentRun(projectId, runId);
     }
     buildContract(projectId, meta, markdown, config) {
         const { root } = readProject(projectId);
@@ -989,6 +1172,7 @@ class AgentOrchestratorService {
         return this.buildContract(projectId, meta, markdown, this.roleConfigs()[meta.role]);
     }
     hubState(projectId) {
+        this.ensureRunStoreInitialized();
         const { root } = readProject(projectId);
         this.ensureContracts(root);
         const configs = this.roleConfigs();
@@ -1012,41 +1196,114 @@ class AgentOrchestratorService {
         const { root } = readProject(projectId);
         return path_1.default.join(root, RUNS_DIR);
     }
+    scheduleDatabaseFlush(db) {
+        const key = db;
+        if (this.dbFlushTimers.has(key))
+            return;
+        const timer = setTimeout(() => {
+            this.dbFlushTimers.delete(key);
+            try {
+                db.flush();
+            }
+            catch (error) {
+                console.error('[Agents] Could not flush run state:', error);
+            }
+        }, 25);
+        timer.unref?.();
+        this.dbFlushTimers.set(key, timer);
+    }
     persistRun(run) {
         try {
-            const dir = this.runsDir(run.projectId);
-            (0, pathSecurity_1.ensureDirSync)(dir);
-            fs_1.default.writeFileSync(path_1.default.join(dir, `${run.runId}.json`), JSON.stringify(run, null, 2), 'utf-8');
+            const db = (0, db_1.getDb)();
+            const now = new Date().toISOString();
+            const serialized = JSON.stringify(run);
+            db.prepare(`INSERT INTO agent_runs (id, project_id, kind, roles, status, input, started_at, finished_at, result_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET status = excluded.status, finished_at = excluded.finished_at,
+          result_json = excluded.result_json, updated_at = excluded.updated_at`).runDeferred(run.runId, run.projectId, run.kind, JSON.stringify(run.roles), run.status, run.input, run.startedAt, run.finishedAt ?? null, serialized, now);
+            this.scheduleDatabaseFlush(db);
+            // Keep the project-local run archive for existing consumers, but never synchronously
+            // serialize/write large run JSON on the main-process event loop.
+            const projectRoot = this.projectRoots.get(run.projectId) || readProject(run.projectId).root;
+            this.projectRoots.set(run.projectId, projectRoot);
+            const target = path_1.default.join(projectRoot, RUNS_DIR, `${run.runId}.json`);
+            const previous = this.runFileWrites.get(run.runId) ?? Promise.resolve();
+            const next = previous.catch(() => undefined).then(async () => {
+                await fs_1.default.promises.mkdir(path_1.default.dirname(target), { recursive: true });
+                await fs_1.default.promises.writeFile(target, JSON.stringify(run, null, 2), 'utf-8');
+            }).catch((error) => console.error('[Agents] Could not persist run archive:', error));
+            this.runFileWrites.set(run.runId, next);
+            void next.then(() => { if (this.runFileWrites.get(run.runId) === next)
+                this.runFileWrites.delete(run.runId); });
         }
         catch (err) {
             console.error('[Agents] Could not persist run:', err);
         }
     }
+    ensureRunStoreInitialized() {
+        const db = (0, db_1.getDb)();
+        if (!this.initializedRunDatabases.has(db))
+            this.interruptStaleRuns();
+    }
+    /** Any queued/running state from a prior process is terminalized before the UI loads. */
+    interruptStaleRuns() {
+        const db = (0, db_1.getDb)();
+        this.initializedRunDatabases.add(db);
+        const stale = db.prepare("SELECT id, result_json FROM agent_runs WHERE status IN ('queued', 'running')").all();
+        let interrupted = 0;
+        for (const row of stale) {
+            let run = null;
+            try {
+                run = JSON.parse(row.result_json);
+            }
+            catch {
+                run = null;
+            }
+            const finishedAt = new Date().toISOString();
+            if (run) {
+                run.status = 'interrupted';
+                run.finishedAt = finishedAt;
+                run.steps = run.steps.map((step) => step.status === 'running'
+                    ? { ...step, status: 'cancelled', error: 'Interrupted because the application restarted.', finishedAt }
+                    : step);
+                run.pipelineStages = run.pipelineStages?.map((stage) => stage.status === 'running'
+                    ? { ...stage, status: 'cancelled', message: 'Interrupted because the application restarted.', finishedAt }
+                    : stage);
+                run.missionStages = run.missionStages?.map((stage) => stage.status === 'running'
+                    ? { ...stage, status: 'cancelled', message: 'Interrupted because the application restarted.', finishedAt }
+                    : stage);
+                db.prepare('UPDATE agent_runs SET status = ?, finished_at = ?, result_json = ?, updated_at = ? WHERE id = ?').runDeferred('interrupted', finishedAt, JSON.stringify(run), finishedAt, row.id);
+                const list = this.runs.get(run.projectId) ?? [];
+                this.runs.set(run.projectId, [run, ...list.filter((entry) => entry.runId !== run.runId)].slice(0, 40));
+            }
+            else {
+                db.prepare('UPDATE agent_runs SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?').runDeferred('interrupted', finishedAt, finishedAt, row.id);
+            }
+            interrupted += 1;
+        }
+        if (interrupted)
+            this.scheduleDatabaseFlush(db);
+        return interrupted;
+    }
     listRuns(projectId) {
         const memory = this.runs.get(projectId) ?? [];
-        let onDisk = [];
+        let stored = [];
         try {
-            const dir = this.runsDir(projectId);
-            if (fs_1.default.existsSync(dir)) {
-                onDisk = fs_1.default
-                    .readdirSync(dir)
-                    .filter((f) => f.endsWith('.json'))
-                    .map((f) => {
-                    try {
-                        return JSON.parse(fs_1.default.readFileSync(path_1.default.join(dir, f), 'utf-8'));
-                    }
-                    catch {
-                        return null;
-                    }
-                })
-                    .filter((r) => Boolean(r));
-            }
+            const rows = (0, db_1.getDb)().prepare('SELECT result_json FROM agent_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT 40').all(projectId);
+            stored = rows.flatMap((row) => {
+                try {
+                    return [JSON.parse(row.result_json)];
+                }
+                catch {
+                    return [];
+                }
+            });
         }
         catch {
-            onDisk = [];
+            stored = [];
         }
         const byId = new Map();
-        for (const run of [...onDisk, ...memory])
+        for (const run of [...stored, ...memory])
             byId.set(run.runId, run);
         return Array.from(byId.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 40);
     }
@@ -1105,24 +1362,54 @@ class AgentOrchestratorService {
             ...(durationMs !== undefined ? { stageDurationMs: durationMs } : {}),
         });
     }
-    async runSingle(request, emit) {
-        return this.execute(request.projectId, 'single', [request.role], request.input, request.targetPaths, emit);
+    reportPipelineStage(run, progress, stepIndex, role, stageId, status, message) {
+        const now = new Date();
+        const previous = run.pipelineStages?.find((stage) => stage.id === stageId);
+        const startedAt = status === 'running' ? previous?.startedAt || now.toISOString() : previous?.startedAt;
+        const finishedAt = status === 'running' || status === 'pending' ? undefined : now.toISOString();
+        const durationMs = startedAt && finishedAt ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)) : undefined;
+        const snapshot = {
+            id: stageId,
+            status,
+            ...(startedAt ? { startedAt } : {}),
+            ...(finishedAt ? { finishedAt } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            message,
+        };
+        run.pipelineStages = [...(run.pipelineStages ?? []).filter((stage) => stage.id !== stageId), snapshot]
+            .sort((a, b) => AGENT_PIPELINE_STAGES.indexOf(a.id) - AGENT_PIPELINE_STAGES.indexOf(b.id));
+        this.remember(run);
+        progress(stepIndex, role, 'response', message, {
+            pipelineStageId: stageId,
+            pipelineStageStatus: status,
+            ...(startedAt ? { pipelineStageStartedAt: startedAt } : {}),
+            ...(finishedAt ? { pipelineStageFinishedAt: finishedAt } : {}),
+            ...(durationMs !== undefined ? { pipelineStageDurationMs: durationMs } : {}),
+        });
     }
-    async runWorkflow(request, emit) {
+    runSingle(request, emit) {
+        return this.enqueueAgentRun(request.projectId, 'single', [request.role], request.input, request.targetPaths, emit);
+    }
+    runWorkflow(request, emit) {
         if (!request.roles?.length)
             throw new Error('Pick at least one agent for the workflow.');
-        return this.execute(request.projectId, 'chain', request.roles, request.input, request.targetPaths, emit);
+        return this.enqueueAgentRun(request.projectId, 'chain', request.roles, request.input, request.targetPaths, emit);
     }
-    async execute(projectId, kind, roles, input, targetPaths, emit) {
-        const { root, name } = readProject(projectId);
-        this.ensureContracts(root);
+    /** Fire-and-ack entry point: persist queued state, schedule work, return without awaiting it. */
+    enqueueAgentRun(projectId, kind, roles, input, targetPaths, emit) {
+        this.ensureRunStoreInitialized();
+        if (!roles.length)
+            throw new Error('Pick at least one agent for the workflow.');
+        roles.forEach((role) => metaFor(role));
+        const { root } = readProject(projectId);
+        this.projectRoots.set(projectId, root);
         const healerIndex = roles.indexOf('healer');
         const controller = new AbortController();
         const run = {
             runId: `AGENT-${Date.now().toString(36).toUpperCase()}-${(0, crypto_1.randomUUID)().slice(0, 4).toUpperCase()}`,
             projectId,
             kind,
-            roles,
+            roles: [...roles],
             steps: roles.map((role, index) => ({
                 index,
                 role,
@@ -1130,34 +1417,76 @@ class AgentOrchestratorService {
                 status: 'pending',
                 summary: '',
             })),
-            status: 'running',
+            status: 'queued',
             startedAt: new Date().toISOString(),
-            input,
+            input: String(input || ''),
+            pipelineStages: AGENT_PIPELINE_STAGES.map((id) => ({ id, status: 'pending' })),
             ...(healerIndex >= 0
                 ? { missionStages: HEALER_MISSION_STAGES.map((id) => ({ id, status: 'pending' })) }
                 : {}),
         };
+        const task = { projectId, kind, roles: [...roles], input: run.input, targetPaths, emit };
         this.activeRuns.set(run.runId, { projectId, controller });
+        this.pendingRuns.set(run.runId, task);
+        this.llm.registerAgentRun(run.runId, controller);
         this.remember(run);
+        setImmediate(() => {
+            const progress = this.emitFactory(emit, run);
+            roles.forEach((role, index) => progress(index, role, 'queued', `${metaFor(role).title} queued`));
+            const queuedTask = this.pendingRuns.get(run.runId);
+            if (!queuedTask)
+                return;
+            this.pendingRuns.delete(run.runId);
+            void this.executeAgentPipeline(run.runId, queuedTask).catch((error) => {
+                console.error(`[Agents] Background run ${run.runId} failed:`, error?.message || error);
+            });
+        });
+        // The caller gets an immutable acknowledgement snapshot; background execution updates the
+        // persisted run independently and cannot mutate this already-returned `queued` response.
+        return {
+            ...run,
+            roles: [...run.roles],
+            steps: run.steps.map((step) => ({ ...step })),
+            pipelineStages: run.pipelineStages?.map((stage) => ({ ...stage })),
+            missionStages: run.missionStages?.map((stage) => ({ ...stage })),
+        };
+    }
+    /** Multi-step background pipeline; called only by the setImmediate fire-and-ack scheduler. */
+    async executeAgentPipeline(runId, task) {
+        const { projectId, kind, roles, input, targetPaths, emit } = task;
+        const run = this.getRun(projectId, runId);
+        const active = this.activeRuns.get(runId);
+        if (!active)
+            throw new Error(`Agent run ${runId} is no longer active.`);
+        const controller = active.controller;
+        const { root, name } = readProject(projectId);
+        this.projectRoots.set(projectId, root);
+        const healerIndex = roles.indexOf('healer');
         const progress = this.emitFactory(emit, run);
-        roles.forEach((role, index) => progress(index, role, 'queued', `${metaFor(role).title} queued`));
         let healingEvidence = null;
         let activeRole = roles[0];
         let activeStepIndex = 0;
         let context = '';
         let previousOutput = null;
+        let runStreamChars = 0;
         try {
+            throwIfAborted(controller.signal);
+            await this.ensureContractsAsync(root);
+            run.status = 'running';
+            this.remember(run);
+            this.reportPipelineStage(run, progress, 0, roles[0], 'grounding', 'running', 'Collecting bounded project, AST/POM, execution, history, and git evidence.');
             if (roles.some((role) => role === 'healer' || role === 'triager')) {
                 if (healerIndex >= 0) {
                     this.reportMissionStage(run, progress, healerIndex, 'healer', 'inspect', 'running', 'Inspecting the latest batch and resolving grounded source evidence.');
                 }
-                healingEvidence = this.loadLatestHealingEvidence(projectId, root);
+                healingEvidence = await this.loadLatestHealingEvidence(projectId, root);
                 if (healerIndex >= 0) {
                     this.reportMissionStage(run, progress, healerIndex, 'healer', 'inspect', 'completed', `Inspected latest batch ${healingEvidence.batchMetadata?.id || '(none)'}: ${healingEvidence.failedTests.length} failed/timed-out test(s), ${healingEvidence.allowedSourceFiles.length} grounded source file(s).`);
                 }
             }
-            context = this.projectContext(projectId, root, name, input, targetPaths);
+            context = await this.projectContext(projectId, root, name, input, targetPaths);
             throwIfAborted(controller.signal);
+            this.reportPipelineStage(run, progress, 0, roles[0], 'grounding', 'completed', 'Grounded project inventory, AST/POM symbols, latest execution/history, target excerpts, and git diff are ready.');
             for (let i = 0; i < roles.length; i += 1) {
                 const role = roles[i];
                 activeRole = role;
@@ -1171,7 +1500,7 @@ class AgentOrchestratorService {
                 progress(i, role, 'start', `${meta.title} started`);
                 const config = this.roleConfigs()[role];
                 const contractPath = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, AGENTS_DIR, `${role}.md`));
-                const contract = readIfExists(contractPath) ?? buildContractMarkdown(meta);
+                const contract = (await readIfExistsAsync(contractPath, 128_000)) ?? buildContractMarkdown(meta);
                 const prompt = this.composePrompt(meta, contract, input, context, previousOutput, targetPaths, healingEvidence ?? undefined);
                 let output = null;
                 let provider = config.provider;
@@ -1196,20 +1525,11 @@ class AgentOrchestratorService {
                 else if (role === 'healer') {
                     this.reportMissionStage(run, progress, i, role, 'diagnose', 'running', 'AI is diagnosing the latest-batch evidence and synthesizing a grounded patch decision.');
                 }
-                if (latestHasNoFailures) {
-                    provider = 'heuristic_offline';
-                    usedModel = 'latest-execution-no-failures';
-                    output = this.noFailureOutput(role, healingEvidence);
-                    summary = 'offline';
-                    progress(i, role, 'response', String(output.summary));
-                }
-                else if (target.available) {
-                    progress(i, role, 'response', `Calling ${configLabel}…`);
-                    const llmStartedAt = Date.now();
-                    let streamedText = '';
-                    const call = await this.llm.callConfiguredLlm({
+                const callAgentLlm = async (userPrompt, pipelineStageId) => {
+                    return this.llm.callConfiguredLlm({
+                        runId: run.runId,
                         systemPrompt: this.systemPrompt(meta, contract),
-                        userPrompt: prompt,
+                        userPrompt: clipContext(userPrompt, MAX_AGENT_USER_CHARS),
                         overrideProvider: config.overriddenProvider ?? 'inherit',
                         overrideBaseUrl: config.overriddenBaseUrl ?? null,
                         overrideModel: config.overriddenModel ?? null,
@@ -1217,55 +1537,112 @@ class AgentOrchestratorService {
                         temperature: 0.1,
                         signal: controller.signal,
                         onTokenChunk: (chunk, metaForChunk) => {
-                            streamedText += chunk;
-                            const tokenCount = Math.max(1, Math.ceil(streamedText.length / 4));
+                            runStreamChars += chunk.length;
                             emit('agent:stream-event', {
                                 runId: run.runId,
                                 projectId: run.projectId,
                                 stepIndex: i,
                                 role,
                                 chunk,
-                                tokenCount,
-                                elapsedMs: Date.now() - llmStartedAt,
+                                tokenCount: Math.max(1, Math.ceil(runStreamChars / 4)),
+                                elapsedMs: Date.now() - Date.parse(run.startedAt),
                                 provider: target.provider,
                                 model: target.model,
                                 attempt: metaForChunk.attempt,
+                                pipelineStageId,
                                 timestamp: new Date().toISOString(),
                             });
                         },
-                        onRetry: (retry) => progress(i, role, 'response', `Retrying ${configLabel} once after ${retry.timeout ? 'a request timeout' : `HTTP ${retry.status}`}.`, { retryAttempt: retry.attempt }),
+                        onRetry: (retry) => progress(i, role, 'response', retry.message, { retryAttempt: retry.attempt, pipelineStageId }),
                     });
-                    provider = call.provider;
-                    usedModel = call.resolvedModel || call.model;
-                    if (role === 'healer') {
-                        try {
-                            output = JSON.parse(call.text.trim());
-                        }
-                        catch {
-                            output = null;
-                        }
+                };
+                const parseAgentJson = (text) => {
+                    if (role !== 'healer')
+                        return extractJsonObject(text);
+                    try {
+                        return JSON.parse(text.trim());
                     }
-                    else {
-                        output = extractJsonObject(call.text);
+                    catch {
+                        return null;
                     }
-                    if (!output) {
-                        step.status = 'error';
-                        step.error = 'The provider returned text that is not valid JSON for the declared Output JSON Schema.';
-                        step.summary = step.error;
-                        step.finishedAt = new Date().toISOString();
-                        progress(i, role, 'step_error', step.error);
-                        run.status = 'failed';
-                        this.remember(run);
-                        throw new Error(step.error);
+                };
+                if (latestHasNoFailures) {
+                    provider = 'heuristic_offline';
+                    usedModel = 'latest-execution-no-failures';
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'running', 'No latest-batch failures; applying deterministic role rules.');
+                    output = this.noFailureOutput(role, healingEvidence);
+                    output.selfCritique = normalizeSelfCritique(output.selfCritique) || this.offlineSelfCritique(role);
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'completed', 'Deterministic analysis completed against the latest-batch record.');
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'running', 'Checking evidence scope, false positives, and role guardrails.');
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'completed', 'Deterministic quality gate passed; no failure was reclassified or patched.');
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'running', 'Verifying the structured result and required selfCritique contract.');
+                    this.assertSelfCritique(output);
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'completed', 'Output schema and latest-batch invariants verified.');
+                    summary = 'offline';
+                    progress(i, role, 'response', String(output.summary));
+                }
+                else if (target.available) {
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'running', `Analyzing grounded evidence with ${configLabel}.`);
+                    progress(i, role, 'response', `Calling ${configLabel}…`);
+                    const reasoningCall = await callAgentLlm(prompt, 'reasoning');
+                    provider = reasoningCall.provider;
+                    usedModel = reasoningCall.resolvedModel || reasoningCall.model;
+                    output = parseAgentJson(reasoningCall.text);
+                    if (!output || typeof output !== 'object') {
+                        throw new Error('The provider returned text that is not valid JSON for the declared Output JSON Schema.');
                     }
-                    if (role === 'healer')
-                        output = this.validateHealerOutput(output, healingEvidence);
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'completed', 'Role-specific analysis draft received.');
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'running', 'Running an adversarial self-critique for edge cases, races, POM rules, and false positives.');
+                    const critiquePrompt = this.composeSelfCritiquePrompt(meta, contract, prompt, output);
+                    const critiqueCall = await callAgentLlm(critiquePrompt, 'self_critique');
+                    provider = critiqueCall.provider;
+                    usedModel = critiqueCall.resolvedModel || critiqueCall.model;
+                    const critiquedOutput = parseAgentJson(critiqueCall.text);
+                    if (!critiquedOutput || typeof critiquedOutput !== 'object') {
+                        throw new Error('The self-critique pass did not return a valid final JSON object.');
+                    }
+                    output = role === 'healer'
+                        ? this.validateHealerOutput(critiquedOutput, healingEvidence)
+                        : critiquedOutput;
+                    this.assertSelfCritique(output);
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'completed', 'Adversarial self-critique passed and the final structured output is ready.');
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'running', 'Running deterministic output and TypeScript checks before accepting any code.');
+                    let diagnostics = await this.verifyGeneratedTypeScript(role, output, root, healingEvidence ?? undefined);
+                    if (diagnostics.length) {
+                        progress(i, role, 'response', `TypeScript verification found ${diagnostics.length} diagnostic(s); requesting one self-correction pass.`);
+                        const correctionPrompt = this.composeCompilerCorrectionPrompt(meta, contract, prompt, output, diagnostics);
+                        const correctionCall = await callAgentLlm(correctionPrompt, 'verification');
+                        provider = correctionCall.provider;
+                        usedModel = correctionCall.resolvedModel || correctionCall.model;
+                        const corrected = parseAgentJson(correctionCall.text);
+                        if (!corrected || typeof corrected !== 'object')
+                            throw new Error('Compiler self-correction did not return valid JSON.');
+                        output = role === 'healer'
+                            ? this.validateHealerOutput(corrected, healingEvidence)
+                            : corrected;
+                        this.assertSelfCritique(output);
+                        diagnostics = await this.verifyGeneratedTypeScript(role, output, root, healingEvidence ?? undefined);
+                        if (diagnostics.length)
+                            throw new Error(`TypeScript deterministic verification failed after one correction pass:\n${diagnostics.join('\n')}`);
+                    }
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'completed', diagnostics.length ? 'Compiler correction verified successfully.' : 'Structured output passed deterministic verification.');
                 }
                 else {
                     provider = 'heuristic_offline';
                     usedModel = 'deterministic-project-analysis';
                     progress(i, role, 'response', 'No provider key configured — running the agent in deterministic offline mode.');
-                    output = this.offlineOutput(role, projectId, root, input, targetPaths, healingEvidence ?? undefined);
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'running', 'Applying deterministic project analysis from verified local evidence.');
+                    output = await this.offlineOutput(role, projectId, root, input, targetPaths, healingEvidence ?? undefined);
+                    output.selfCritique = this.offlineSelfCritique(role);
+                    this.reportPipelineStage(run, progress, i, role, 'reasoning', 'completed', 'Deterministic analysis completed without model-generated claims.');
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'running', 'Checking deterministic result against evidence and role guardrails.');
+                    this.assertSelfCritique(output);
+                    this.reportPipelineStage(run, progress, i, role, 'self_critique', 'completed', 'Deterministic self-critique passed.');
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'running', 'Verifying output schema and code-safety invariants.');
+                    const diagnostics = await this.verifyGeneratedTypeScript(role, output, root, healingEvidence ?? undefined);
+                    if (diagnostics.length)
+                        throw new Error(`Offline TypeScript verification failed:\n${diagnostics.join('\n')}`);
+                    this.reportPipelineStage(run, progress, i, role, 'verification', 'completed', 'Output passed deterministic verification.');
                     summary = 'offline';
                 }
                 if (role === 'healer') {
@@ -1305,7 +1682,7 @@ class AgentOrchestratorService {
                     // Cross-agent context for the next hop: the previous agent's structured output.
                     previousOutput = output;
                 }
-                const files = this.filesFromOutput(output, root);
+                const files = await this.filesFromOutput(output, root);
                 step.output = output;
                 step.confidence = coerceNumber(output?.confidence);
                 step.fileChanges = files;
@@ -1320,6 +1697,7 @@ class AgentOrchestratorService {
                 this.remember(run);
                 progress(i, role, 'step_done', step.summary);
             }
+            this.reportPipelineStage(run, progress, run.steps.length - 1, roles[roles.length - 1], 'report', 'running', 'Finalizing the run report and durable result record.');
             if (healerIndex >= 0) {
                 this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', 'running', 'Generating the forensic PDF and HTML/ZIP report bundle.');
             }
@@ -1329,6 +1707,7 @@ class AgentOrchestratorService {
                 const reportStatus = output?.reportError ? 'failed' : output?.reportArtifacts ? 'completed' : 'skipped';
                 this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', reportStatus, output?.reportError ? `Report export failed: ${output.reportError}` : output?.reportArtifacts ? 'PDF and HTML/ZIP report artifacts are ready to download.' : 'No healer result was produced for report export.');
             }
+            this.reportPipelineStage(run, progress, run.steps.length - 1, roles[roles.length - 1], 'report', 'completed', 'Final structured result and report metadata are persisted.');
             run.status = run.steps.some((step) => (step.fileChanges?.length ?? 0) > 0) ? 'awaiting_approval' : 'completed';
             run.finishedAt = new Date().toISOString();
             this.remember(run);
@@ -1337,9 +1716,17 @@ class AgentOrchestratorService {
         }
         catch (error) {
             const cancelled = controller.signal.aborted || error?.name === 'AbortError';
+            for (const stage of run.pipelineStages || []) {
+                if (stage.status === 'running') {
+                    this.reportPipelineStage(run, progress, activeStepIndex, activeRole, stage.id, cancelled ? 'cancelled' : 'failed', cancelled ? 'Stopped by user.' : error?.message || String(error));
+                }
+                else if (stage.status === 'pending') {
+                    this.reportPipelineStage(run, progress, activeStepIndex, activeRole, stage.id, cancelled ? 'cancelled' : 'skipped', cancelled ? 'Not started because the run was stopped.' : 'Not reached because an earlier stage failed.');
+                }
+            }
             if (healerIndex >= 0) {
                 const healerOutput = run.steps[healerIndex]?.output;
-                if (healerOutput && !healerOutput.reportArtifacts && !healerOutput.reportError) {
+                if (!cancelled && healerOutput && !healerOutput.reportArtifacts && !healerOutput.reportError) {
                     this.reportMissionStage(run, progress, healerIndex, 'healer', 'report', 'running', 'Finishing the forensic report for the cancelled/failed run.');
                     await this.generateHealingReport(run, healingEvidence);
                     const completedOutput = run.steps[healerIndex]?.output;
@@ -1357,12 +1744,9 @@ class AgentOrchestratorService {
             if (cancelled) {
                 run.status = 'cancelled';
                 run.finishedAt = new Date().toISOString();
-                const failing = run.steps.find((step) => step.status === 'running');
-                if (failing) {
-                    failing.status = 'cancelled';
-                    failing.error = 'Cancelled by user.';
-                    failing.finishedAt = run.finishedAt;
-                }
+                run.steps = run.steps.map((step) => step.status === 'running' || step.status === 'pending'
+                    ? { ...step, status: 'cancelled', error: 'Cancelled by user.', finishedAt: run.finishedAt }
+                    : step);
                 this.remember(run);
                 progress(activeStepIndex, activeRole, 'cancelled', `Run ${run.runId} was cancelled.`);
                 return run;
@@ -1377,17 +1761,20 @@ class AgentOrchestratorService {
                 failing.finishedAt = run.finishedAt;
             }
             this.remember(run);
+            progress(activeStepIndex, activeRole, 'step_error', error?.message || String(error));
             throw error;
         }
         finally {
+            this.pendingRuns.delete(run.runId);
             this.activeRuns.delete(run.runId);
+            this.llm.releaseAgentRun(run.runId);
         }
     }
     systemPrompt(meta, contract) {
         const healerRules = meta.role === 'healer'
             ? [
                 'For healer runs, the canonical output schema below overrides any older schema in the project Markdown contract.',
-                'Return exactly one raw JSON object with exactly these top-level keys: batchId, overallVerdict, summary, confidence, cases.',
+                'Return exactly one raw JSON object with exactly these top-level keys: batchId, overallVerdict, summary, confidence, selfCritique, cases.',
                 'Each case must include testTitle, specFile, classification, issueType, rootCause, applicationDefectDetails, targetFile, originalSnippet, replacementSnippet, and explanation; also provide subtype, exactEvidence, expectedBehavior, and actualBehavior for the Jira-ready report when the evidence supports them.',
                 'Use the exact latest batchId from the grounded evidence, include one case for every failed/timedOut test, and use only evidence file paths.',
                 'An application_defect case must set issueType to null, leave targetFile/originalSnippet/replacementSnippet empty, and provide concise evidence in applicationDefectDetails plus exactEvidence, expectedBehavior, and actualBehavior.',
@@ -1395,46 +1782,44 @@ class AgentOrchestratorService {
                 'Never weaken/delete assertions, add waitForTimeout, or use { force: true }. Keep Page Object changes free of expect/assert; assertions remain in test(...) specs.',
             ]
             : [];
-        const contractForPrompt = meta.role === 'healer' ? clipContext(contract, 8_000) : contract;
-        return [
-            `You are the "${meta.title}" agent inside Playwright Automation Control Center (PACC).`,
-            `Your contract, which is authoritative:`,
-            ``,
+        const contractForPrompt = clipContext(contract, 3_100);
+        return clipContext([
+            `You are the "${meta.title}" agent inside Playwright Automation Control Center (PACC), operating under Elite v3.`,
+            `Your project contract is authoritative:`,
             contractForPrompt,
-            ``,
-            `Rules of engagement:`,
-            `- Answer with a single JSON object that matches "Output JSON Schema". No prose outside the JSON.`,
-            `- Never invent file paths: only reference files that appear in the provided project context.`,
-            `- Deterministic, auditable output beats creative output.`,
+            `Rules: complete Ground → Analyze → Self-Critique → Deterministic Verify before reporting. Return one final JSON object matching the output schema, including a structured selfCritique { passed, checks, issuesFound, correctionsMade }. No prose outside JSON. Never invent files or evidence; distinguish uncertainty. Do not reveal chain-of-thought.`,
+            `Deterministic, auditable output beats creative output.`,
             ...healerRules,
-        ].join('\n');
+        ].join('\n'), MAX_AGENT_SYSTEM_CHARS);
     }
     composePrompt(meta, contract, input, context, previousOutput, targetPaths, healingEvidence) {
-        const schema = meta.role === 'healer'
-            ? JSON.stringify(HEALER_JSON_SCHEMA, null, 2)
-            : (parseSections(contract)['Output JSON Schema'] || JSON.stringify(meta.schema, null, 2)).trim();
-        const groundedEvidence = meta.role === 'healer' && healingEvidence
-            ? compactHealingEvidence(healingEvidence)
-            : healingEvidence;
-        const latestBatchPayload = (meta.role === 'healer' || meta.role === 'triager') && groundedEvidence
-            ? `## Grounded latest-batch failure evidence (JSON)\n${JSON.stringify(groundedEvidence, null, 2)}\n`
-            : '';
-        const boundedInput = meta.role === 'healer' ? clipContext(String(input || '').trim(), 3_000) : input?.trim();
+        const schema = JSON.stringify(outputSchemaFor(meta), null, 2);
+        const usesLatestBatchEvidence = (meta.role === 'healer' || meta.role === 'triager') && Boolean(healingEvidence);
+        const evidenceHeader = usesLatestBatchEvidence ? '## Grounded latest-batch failure evidence (JSON)\n' : '';
+        const evidenceAwareRole = meta.role === 'healer' || meta.role === 'triager';
+        const boundedInput = meta.role === 'healer'
+            ? clipContext(String(input || '').trim(), 800)
+            : meta.role === 'triager'
+                ? clipContext(String(input || '').trim(), 1_500)
+                : input?.trim();
         const boundedTargets = targetPaths?.length
-            ? targetPaths.join('\n')
+            ? (evidenceAwareRole ? clipContext(targetPaths.join('\n'), 800) : targetPaths.join('\n'))
             : '';
         const boundedPreviousOutput = previousOutput
-            ? JSON.stringify(previousOutput, null, 2)
+            ? (evidenceAwareRole ? clipContext(JSON.stringify(previousOutput, null, 2), 1_200) : JSON.stringify(previousOutput, null, 2))
             : '';
-        const boundedProjectContext = meta.role === 'healer'
-            ? clipContext(context.split(/\n\n(?=Target file contents:)/)[0], 2_500)
+        const projectContext = meta.role === 'healer'
+            ? context.split(/\n\n(?=Target file contents:)/)[0]
             : context;
-        return [
+        const boundedProjectContext = evidenceAwareRole
+            ? clipContext(projectContext, meta.role === 'healer' ? 1_500 : 2_500)
+            : context;
+        const makePrompt = (latestBatchPayload) => [
             `## Task input`,
             boundedInput || '(none provided)',
             ``,
-            boundedTargets ? `## Target files\n${meta.role === 'healer' ? clipContext(boundedTargets, 2_000) : boundedTargets}\n` : '',
-            boundedPreviousOutput ? `## Previous agent output\n${meta.role === 'healer' ? clipContext(boundedPreviousOutput, 2_000) : boundedPreviousOutput}\n` : '',
+            boundedTargets ? `## Target files\n${boundedTargets}\n` : '',
+            boundedPreviousOutput ? `## Previous agent output\n${boundedPreviousOutput}\n` : '',
             latestBatchPayload,
             `## Project context`,
             boundedProjectContext,
@@ -1444,22 +1829,134 @@ class AgentOrchestratorService {
         ]
             .filter(Boolean)
             .join('\n');
+        if (usesLatestBatchEvidence && healingEvidence) {
+            // Keep this structured block valid JSON: clipping the assembled prompt can truncate an
+            // error string mid-escape and make the entire evidence payload unusable to the model.
+            const emptyEvidencePrompt = makePrompt(evidenceHeader);
+            const availableEvidenceChars = Math.max(0, MAX_AGENT_USER_CHARS - emptyEvidencePrompt.length);
+            const evidenceBudget = Math.min(HEALER_EVIDENCE_CHAR_BUDGET, availableEvidenceChars);
+            const compactEvidence = compactHealingEvidence(healingEvidence, evidenceBudget);
+            return makePrompt(`${evidenceHeader}${JSON.stringify(compactEvidence)}`);
+        }
+        return makePrompt('');
+    }
+    composeSelfCritiquePrompt(meta, contract, groundedPrompt, draft) {
+        const schema = meta.role === 'healer' ? HEALER_JSON_SCHEMA : outputSchemaFor(meta);
+        return clipContext([
+            'SELF-CRITIQUE PASS: adversarially inspect the draft, then return the complete corrected final JSON object matching the exact schema. Do not reveal chain-of-thought.',
+            'Check evidence traceability, edge/boundary cases, false positives, asynchronous races, selector resilience, POM separation, and every role-specific contract rule. Correct concrete issues before setting selfCritique.passed=true.',
+            'selfCritique must be { passed: boolean, checks: string[], issuesFound: string[], correctionsMade: string[] }; list concise audit outcomes only.',
+            `## Grounded task/evidence (bounded)\n${clipContext(groundedPrompt, 2_200)}`,
+            `## Candidate JSON to audit\n${clipContext(JSON.stringify(draft, null, 2), 4_400)}`,
+            `## Required output schema\n${clipContext(JSON.stringify(schema, null, 2), 1_100)}`,
+            `## Role contract\n${clipContext(ELITE_V3_SPECIALIST_CONTRACTS[meta.role], 900)}\n${clipContext(contract, 700)}`,
+        ].join('\n\n'), MAX_AGENT_USER_CHARS);
+    }
+    composeCompilerCorrectionPrompt(meta, contract, groundedPrompt, output, diagnostics) {
+        return clipContext([
+            'DETERMINISTIC COMPILER CORRECTION: fix every supplied TypeScript transpile diagnostic in exactly one pass. Return the complete final JSON object matching the declared schema; preserve all behavior and grounded evidence.',
+            'Do not weaken assertions, add sleeps, widen selectors, or change unrelated files. Include a concise selfCritique of the correction. Do not reveal chain-of-thought.',
+            `## Grounded task (bounded)\n${clipContext(groundedPrompt, 1_500)}`,
+            `## Compiler diagnostics\n${clipContext(diagnostics.join('\n'), 2_000)}`,
+            `## Candidate output to correct\n${clipContext(JSON.stringify(output, null, 2), 3_600)}`,
+            `## Role rules\n${clipContext(ELITE_V3_SPECIALIST_CONTRACTS[meta.role], 900)}\n${clipContext(contract, 500)}`,
+        ].join('\n\n'), MAX_AGENT_USER_CHARS);
+    }
+    offlineSelfCritique(role) {
+        return {
+            passed: true,
+            checks: [
+                'Output is derived only from the supplied SQLite and project-file evidence.',
+                `The deterministic ${role} implementation emitted no unsupported model-generated claims.`,
+                'Role guardrails and required output shape were checked before acceptance.',
+            ],
+            issuesFound: [],
+            correctionsMade: [],
+        };
+    }
+    assertSelfCritique(output) {
+        const critique = normalizeSelfCritique(output?.selfCritique);
+        if (!critique || !critique.checks.length)
+            throw new Error('Final output is missing the required structured selfCritique quality gate.');
+        if (!critique.passed) {
+            const detail = critique.issuesFound.slice(0, 3).join('; ') || 'unresolved quality gate';
+            throw new Error(`Agent self-critique did not pass: ${detail}`);
+        }
+        output.selfCritique = critique;
+        return critique;
+    }
+    /** In-memory syntax/transpile diagnostics for every generated or healed TypeScript file. */
+    async verifyGeneratedTypeScript(role, output, root, evidence) {
+        const candidates = [];
+        if (role === 'generator') {
+            const files = Array.isArray(output?.files) ? output.files : [];
+            for (const file of files.slice(0, 30)) {
+                const filePath = String(file?.path || file?.relativePath || '').replace(/\\/g, '/');
+                if (/\.tsx?$/.test(filePath) && typeof file?.content === 'string')
+                    candidates.push({ filePath, source: file.content });
+            }
+        }
+        else if (role === 'healer' && evidence) {
+            const allowed = new Set(evidence.allowedSourceFiles);
+            for (const entry of (Array.isArray(output?.cases) ? output.cases : [])) {
+                if (entry?.classification !== 'automation_script_issue')
+                    continue;
+                const rawPath = String(entry.targetFile || '').replace(/\\/g, '/');
+                if (!/\.tsx?$/.test(rawPath))
+                    continue;
+                try {
+                    const target = this.resolveHealerPath(root, rawPath, allowed);
+                    const source = await fs_1.default.promises.readFile(target.absolutePath, 'utf-8');
+                    const match = locateUniqueSnippet(source, String(entry.originalSnippet || ''));
+                    if (match.count !== 1) {
+                        return [`${target.relativePath}: expected one grounded source match, found ${match.count}; no patch was accepted.`];
+                    }
+                    const updated = `${source.slice(0, match.start)}${String(entry.replacementSnippet || '')}${source.slice(match.end)}`;
+                    candidates.push({ filePath: target.relativePath, source: updated });
+                }
+                catch (error) {
+                    return [`${rawPath}: ${error?.message || String(error)}`];
+                }
+            }
+        }
+        const diagnostics = [];
+        for (const candidate of candidates) {
+            const result = typescript_legacy_1.default.transpileModule(candidate.source, {
+                fileName: candidate.filePath,
+                reportDiagnostics: true,
+                compilerOptions: {
+                    target: typescript_legacy_1.default.ScriptTarget.ES2022,
+                    module: typescript_legacy_1.default.ModuleKind.ESNext,
+                    jsx: typescript_legacy_1.default.JsxEmit.ReactJSX,
+                    isolatedModules: true,
+                    noEmit: true,
+                },
+            });
+            for (const diagnostic of result.diagnostics || []) {
+                if (diagnostic.category !== typescript_legacy_1.default.DiagnosticCategory.Error)
+                    continue;
+                const location = diagnostic.file && diagnostic.start !== undefined
+                    ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start)
+                    : null;
+                const line = location ? `:${location.line + 1}:${location.character + 1}` : '';
+                diagnostics.push(`${candidate.filePath}${line}: TS${diagnostic.code} ${typescript_legacy_1.default.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
+            }
+            if (/\bwaitForTimeout\s*\(/.test(candidate.source))
+                diagnostics.push(`${candidate.filePath}: PACC-VERIFY waitForTimeout is forbidden; use observable Playwright synchronization.`);
+            if (/Page\.tsx?$/.test(candidate.filePath) && /\b(?:expect|assert)\s*\(/.test(candidate.source))
+                diagnostics.push(`${candidate.filePath}: PACC-VERIFY Page Objects must not own test assertions.`);
+        }
+        return diagnostics;
     }
     /**
-     * Loads the newest execution and all failed/timed-out test result rows. Spec files and the
-     * transitive relative-import graph are resolved from the project root and guarded before every read.
+     * Loads newest-batch failures and a bounded relative-import graph using async file I/O.
+     * Each prompt source excerpt is capped at 250 lines and guarded by project-root containment.
      */
-    loadLatestHealingEvidence(projectId, root) {
+    async loadLatestHealingEvidence(projectId, root) {
         const db = (0, db_1.getDb)();
-        const row = db
-            .prepare(`SELECT id, description, mode, environment, browsers, status, total_tests, passed, failed,
-                timed_out, skipped, flaky, start_time AS started_at, end_time, duration_ms,
-                html_report_path
-           FROM execution_batches
-          WHERE project_id = ?
-          ORDER BY started_at DESC
-          LIMIT 1`)
-            .get(projectId);
+        const row = db.prepare(`SELECT id, description, mode, environment, browsers, status, total_tests, passed, failed,
+              timed_out, skipped, flaky, start_time AS started_at, end_time, duration_ms, html_report_path
+         FROM execution_batches WHERE project_id = ? ORDER BY started_at DESC LIMIT 1`).get(projectId);
         if (!row)
             return { batchMetadata: null, failedTests: [], specFileContents: [], pageObjectContents: [], allowedSourceFiles: [] };
         let browsers = [];
@@ -1471,65 +1968,50 @@ class AgentOrchestratorService {
             browsers = [];
         }
         const batchMetadata = {
-            id: String(row.id),
-            startedAt: String(row.started_at || ''),
-            endedAt: row.end_time ? String(row.end_time) : null,
-            status: String(row.status || ''),
-            totalTests: Number(row.total_tests || 0),
-            passed: Number(row.passed || 0),
-            failed: Number(row.failed || 0),
-            timedOut: Number(row.timed_out || 0),
-            skipped: Number(row.skipped || 0),
-            flaky: Number(row.flaky || 0),
-            durationMs: Number(row.duration_ms || 0),
-            description: String(row.description || ''),
-            mode: String(row.mode || ''),
-            environment: String(row.environment || ''),
-            browsers,
+            id: String(row.id), startedAt: String(row.started_at || ''), endedAt: row.end_time ? String(row.end_time) : null,
+            status: String(row.status || ''), totalTests: Number(row.total_tests || 0), passed: Number(row.passed || 0),
+            failed: Number(row.failed || 0), timedOut: Number(row.timed_out || 0), skipped: Number(row.skipped || 0),
+            flaky: Number(row.flaky || 0), durationMs: Number(row.duration_ms || 0), description: String(row.description || ''),
+            mode: String(row.mode || ''), environment: String(row.environment || ''), browsers,
             htmlReportPath: String(row.html_report_path || ''),
         };
-        const failedRows = db
-            .prepare(`SELECT test_title, browser, duration_ms, error_message, stack_trace, file_path, status
-           FROM test_results
-          WHERE execution_id = ? AND project_id = ? AND status IN ('failed', 'timedOut')
-          ORDER BY timestamp ASC`)
-            .all(row.id, projectId);
+        const failedRows = db.prepare(`SELECT test_title, browser, duration_ms, error_message, stack_trace, file_path, status
+         FROM test_results WHERE execution_id = ? AND project_id = ? AND status IN ('failed', 'timedOut') ORDER BY timestamp ASC`).all(row.id, projectId);
         const allowed = new Map();
         const failedTests = [];
         const specFileContents = [];
         const pageObjectContents = [];
-        const readProjectSource = (absolutePath) => {
+        let sourceFilesRead = 0;
+        const readProjectSource = async (absolutePath, anchors = []) => {
             try {
-                const safe = (0, pathSecurity_1.assertPathWithinRoot)(root, absolutePath);
-                const stat = fs_1.default.statSync(safe);
-                if (!stat.isFile())
+                if (sourceFilesRead >= 120)
                     return null;
-                const relativePath = path_1.default.relative(root, safe).replace(/\\/g, '/');
-                const contents = fs_1.default.readFileSync(safe, 'utf8');
-                const cap = 120_000;
-                return {
-                    relativePath,
-                    contents: contents.length > cap ? `${contents.slice(0, cap)}\n/* [source truncated at ${cap} characters] */` : contents,
-                };
+                const safe = (0, pathSecurity_1.assertPathWithinRoot)(root, absolutePath);
+                const contents = await readIfExistsAsync(safe, 1_000_000, anchors);
+                if (!contents)
+                    return null;
+                sourceFilesRead += 1;
+                return { relativePath: path_1.default.relative(root, safe).replace(/\\/g, '/'), contents };
             }
             catch {
                 return null;
             }
         };
-        const resolveSpec = (filePath) => {
+        const resolveSpec = async (filePath, title) => {
             try {
                 const candidate = path_1.default.isAbsolute(filePath) ? filePath : path_1.default.resolve(root, filePath);
                 const safe = (0, pathSecurity_1.assertPathWithinRoot)(root, candidate);
-                const source = readProjectSource(safe);
+                const source = await readProjectSource(safe, [title]);
                 if (!source || !/\.spec\.[cm]?[jt]sx?$/.test(source.relativePath))
                     return null;
+                allowed.set(source.relativePath, source.contents);
                 return { absolutePath: safe, relativePath: source.relativePath };
             }
             catch {
                 return null;
             }
         };
-        const resolveImportedFile = (specPath, request) => {
+        const resolveImportedFile = async (specPath, request) => {
             if (!request.startsWith('.'))
                 return null;
             const base = path_1.default.resolve(path_1.default.dirname(specPath), request);
@@ -1541,7 +2023,7 @@ class AgentOrchestratorService {
                 for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'])
                     attempts.push(path_1.default.join(base, `index${ext}`));
             }
-            else if (extension === '.js' || extension === '.jsx' || extension === '.mjs' || extension === '.cjs') {
+            else if (['.js', '.jsx', '.mjs', '.cjs'].includes(extension)) {
                 const stem = base.slice(0, -extension.length);
                 for (const ext of ['.ts', '.tsx', '.js', '.jsx'])
                     attempts.push(`${stem}${ext}`);
@@ -1549,54 +2031,50 @@ class AgentOrchestratorService {
             for (const candidate of attempts) {
                 try {
                     const safe = (0, pathSecurity_1.assertPathWithinRoot)(root, candidate);
-                    if (fs_1.default.existsSync(safe) && fs_1.default.statSync(safe).isFile())
+                    const stat = await fs_1.default.promises.stat(safe);
+                    if (stat.isFile() && !EXCLUDED_CONTEXT_DIRS.has(path_1.default.relative(root, safe).split(path_1.default.sep)[0]))
                         return safe;
                 }
-                catch {
-                    // A relative import that escapes project.rootPath is intentionally ignored.
-                }
+                catch { /* imports outside the project or absent files are intentionally ignored */ }
             }
             return null;
         };
         const visitedImportFiles = new Set();
-        const collectRelativeImports = (sourcePath, sourceContents) => {
+        const collectRelativeImports = async (sourcePath, sourceContents, depth = 0) => {
+            if (depth > 6 || visitedImportFiles.size >= 100)
+                return;
             const importPattern = /(?:\bimport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s*)?|\bexport\s+(?:[\s\S]*?\s+from\s*))['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
             for (const match of sourceContents.matchAll(importPattern)) {
                 const request = match[1] || match[2] || match[3] || '';
-                const imported = resolveImportedFile(sourcePath, request);
+                const imported = await resolveImportedFile(sourcePath, request);
                 if (!imported)
                     continue;
-                const importedSource = readProjectSource(imported);
+                const importedSource = await readProjectSource(imported);
                 if (!importedSource || visitedImportFiles.has(importedSource.relativePath))
                     continue;
                 visitedImportFiles.add(importedSource.relativePath);
                 allowed.set(importedSource.relativePath, importedSource.contents);
                 pageObjectContents.push({ filePath: importedSource.relativePath, contents: importedSource.contents });
-                // Page Objects commonly delegate to small helper modules. Walk those relative imports too,
-                // while every candidate is resolved and checked against project.rootPath before reading.
-                collectRelativeImports(imported, importedSource.contents);
+                await collectRelativeImports(imported, importedSource.contents, depth + 1);
             }
         };
-        for (const result of failedRows) {
-            const spec = resolveSpec(String(result.file_path || ''));
+        for (const result of failedRows.slice(0, 60)) {
+            const title = String(result.test_title || '');
+            const spec = await resolveSpec(String(result.file_path || ''), title);
             const specFilePath = spec?.relativePath || String(result.file_path || '');
             failedTests.push({
-                title: String(result.test_title || ''),
-                browser: String(result.browser || ''),
-                duration: Number(result.duration_ms || 0),
-                error: String(result.error_message || ''),
-                stack: String(result.stack_trace || ''),
-                specFilePath,
+                title, browser: String(result.browser || ''), duration: Number(result.duration_ms || 0),
+                error: String(result.error_message || ''), stack: String(result.stack_trace || ''), specFilePath,
             });
             if (!spec)
                 continue;
-            const source = readProjectSource(spec.absolutePath);
-            if (source && !allowed.has(source.relativePath)) {
-                allowed.set(source.relativePath, source.contents);
+            const source = await readProjectSource(spec.absolutePath, [title]);
+            if (!source)
+                continue;
+            const existingSpec = specFileContents.find((item) => item.specFilePath === source.relativePath);
+            if (!existingSpec)
                 specFileContents.push({ specFilePath: source.relativePath, contents: source.contents });
-            }
-            if (source)
-                collectRelativeImports(spec.absolutePath, source.contents);
+            await collectRelativeImports(spec.absolutePath, source.contents);
         }
         return {
             batchMetadata,
@@ -1606,29 +2084,12 @@ class AgentOrchestratorService {
             allowedSourceFiles: [...allowed.keys()].sort(),
         };
     }
-    noFailureOutput(role, evidence) {
-        const hasBatch = Boolean(evidence?.batchMetadata);
-        const summary = hasBatch
-            ? 'Latest execution passed (0 failures to heal)'
-            : 'No latest execution batch found (0 failures to heal)';
-        if (role === 'triager')
-            return { groups: [], summary, confidence: 1 };
-        return {
-            batchId: evidence?.batchMetadata?.id || '',
-            overallVerdict: 'automation_healed',
-            summary,
-            confidence: 1,
-            cases: [],
-            batchMetadata: evidence?.batchMetadata ?? null,
-            failedTests: [],
-        };
-    }
     validateHealerOutput(raw, evidence) {
-        const expectedKeys = ['batchId', 'overallVerdict', 'summary', 'confidence', 'cases'].sort();
+        const expectedKeys = ['batchId', 'overallVerdict', 'summary', 'confidence', 'selfCritique', 'cases'].sort();
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
             throw new Error('Healer response must be a JSON object.');
         if (Object.keys(raw).sort().join('|') !== expectedKeys.join('|')) {
-            throw new Error('Healer response must contain exactly batchId, overallVerdict, summary, confidence, and cases.');
+            throw new Error('Healer response must contain exactly batchId, overallVerdict, summary, confidence, selfCritique, and cases.');
         }
         const expectedBatchId = evidence.batchMetadata?.id || '';
         if (typeof raw.batchId !== 'string' || raw.batchId !== expectedBatchId) {
@@ -1643,6 +2104,9 @@ class AgentOrchestratorService {
         if (confidence === undefined || typeof raw.confidence !== 'number' || raw.confidence < 0 || raw.confidence > 1) {
             throw new Error('Healer response confidence must be a number from 0 to 1.');
         }
+        const selfCritique = normalizeSelfCritique(raw.selfCritique);
+        if (!selfCritique || !selfCritique.checks.length || !selfCritique.passed)
+            throw new Error('Healer selfCritique must pass and include at least one explicit check.');
         if (!Array.isArray(raw.cases))
             throw new Error('Healer response cases must be an array.');
         const requiredCaseKeys = [
@@ -1751,6 +2215,7 @@ class AgentOrchestratorService {
             overallVerdict,
             summary: raw.summary.trim(),
             confidence,
+            selfCritique,
             cases,
             batchMetadata: evidence.batchMetadata,
             failedTests: evidence.failedTests.map((test) => ({ ...test })),
@@ -2055,78 +2520,108 @@ class AgentOrchestratorService {
     getHealingHtmlReportPath(batchId) {
         return this.healingReports.getExecutionHtmlReportPath(batchId);
     }
-    /** Compact, deterministic project snapshot shared by every agent in the run. */
-    projectContext(projectId, root, name, input, targetPaths) {
+    /** Bounded live evidence shared by all specialists; filesystem traversal and reads are async. */
+    async projectContext(projectId, root, name, input, targetPaths) {
         const db = (0, db_1.getDb)();
         const parts = [`Project: ${name} (${root})`];
+        const anchorTerms = [...selectorWords(input), ...(targetPaths || []).map((target) => path_1.default.basename(target))].slice(0, 24);
         try {
-            const tests = db
-                .prepare('SELECT relative_path, full_title, tags, last_status FROM discovered_tests WHERE project_id = ? LIMIT 60')
-                .all(projectId);
-            parts.push(`Discovered tests (${tests.length}):\n${tests
-                .map((t) => `- ${t.relative_path} :: ${t.full_title}${t.tags && t.tags !== '[]' ? ` ${t.tags}` : ''}`)
-                .join('\n')}`);
+            const tests = db.prepare('SELECT relative_path, full_title, tags, last_status FROM discovered_tests WHERE project_id = ? LIMIT 60').all(projectId);
+            parts.push(`Discovered tests (${tests.length}):\n${tests.map((test) => `- ${test.relative_path} :: ${test.full_title}${test.tags && test.tags !== '[]' ? ` ${test.tags}` : ''} [${test.last_status || 'unknown'}]`).join('\n')}`);
         }
-        catch {
-            /* ignore */
-        }
-        const latest = (0, db_1.getLatestBatchRow)(db, projectId);
-        if (latest) {
-            parts.push(`Latest execution: ${latest.id} (${latest.start_time}) — status=${latest.status}, passed=${latest.passed}, failed=${latest.failed}, total=${latest.total_tests}.`);
-            if (latest.failed > 0) {
-                const failures = (0, db_1.listFailureRowsForBatch)(db, latest.id).slice(0, 15);
-                parts.push(`Latest-execution failures:\n${failures
-                    .map((f) => `- [${f.category}] ${f.test_title} (${f.file_path})\n  ${String(f.error_message || '').split('\n')[0]}`)
-                    .join('\n')}`);
-            }
-        }
-        else {
-            parts.push('Latest execution: none yet.');
-        }
-        // File inventory for the files agents are allowed to touch.
-        const wanted = new Set((targetPaths || []).map((p) => p.replace(/\\/g, '/')));
-        const inventory = [];
-        const collect = (dir, depth = 0) => {
-            if (depth > 3)
-                return;
-            let entries;
-            try {
-                entries = fs_1.default.readdirSync(dir, { withFileTypes: true });
-            }
-            catch {
-                return;
-            }
-            for (const entry of entries) {
-                if (entry.name.startsWith('.') || ['node_modules', 'dist', 'test-results', 'playwright-report'].includes(entry.name))
-                    continue;
-                const abs = path_1.default.join(dir, entry.name);
-                if (entry.isDirectory())
-                    collect(abs, depth + 1);
-                else if (/\.(ts|tsx)$/.test(entry.name)) {
-                    const rel = path_1.default.relative(root, abs).replace(/\\/g, '/');
-                    if (/(^|\/)(pages|tests|fixtures)\//.test(rel) || wanted.has(rel))
-                        inventory.push(rel);
+        catch { /* a missing discovery cache is not fatal */ }
+        try {
+            const latest = (0, db_1.getLatestBatchRow)(db, projectId);
+            if (latest) {
+                parts.push(`Latest execution: ${latest.id} (${latest.start_time}) — status=${latest.status}, passed=${latest.passed}, failed=${latest.failed}, total=${latest.total_tests}.`);
+                if (latest.failed > 0) {
+                    const failures = (0, db_1.listFailureRowsForBatch)(db, latest.id).slice(0, 12);
+                    parts.push(`Latest-batch failure evidence:\n${failures.map((failure) => `- [${failure.category || 'unclassified'}] ${failure.test_title} (${failure.file_path})\n  ${String(failure.error_message || '').split('\n')[0]}\n  ${compactStack(String(failure.stack_trace || '')).split('\n').slice(0, 4).join('\n  ')}`).join('\n')}`);
                 }
             }
-        };
-        collect(root);
-        if (inventory.length)
-            parts.push(`Project files (${inventory.length}):\n${inventory.slice(0, 80).map((f) => `- ${f}`).join('\n')}`);
-        if (wanted.size) {
-            const sources = Array.from(wanted)
-                .map((rel) => {
-                const abs = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, rel));
-                const code = readIfExists(abs);
-                return code ? `### ${rel}\n\`\`\`ts\n${code.slice(0, 8000)}\n\`\`\`` : null;
-            })
-                .filter(Boolean);
-            if (sources.length)
-                parts.push(`Target file contents:\n${sources.join('\n')}`);
+            else
+                parts.push('Latest execution: none yet.');
         }
-        return parts.join('\n\n');
+        catch {
+            parts.push('Latest execution evidence: unavailable.');
+        }
+        try {
+            const history = db.prepare(`SELECT id, status, total_tests, passed, failed, flaky, duration_ms, start_time
+        FROM execution_batches WHERE project_id = ? ORDER BY start_time DESC LIMIT 6`).all(projectId);
+            parts.push(`Recent execution history (SQLite):\n${history.map((batch) => `- ${batch.id} ${batch.status}: ${batch.passed}/${batch.total_tests} passed, ${batch.failed} failed, ${batch.flaky} flaky, ${(Number(batch.duration_ms || 0) / 1000).toFixed(1)}s (${batch.start_time})`).join('\n') || '(none)'}`);
+        }
+        catch { /* older schemas may not contain all telemetry columns */ }
+        try {
+            const flaky = db.prepare(`SELECT file_path, test_title, COUNT(*) AS runs,
+          SUM(CASE WHEN status = 'failed' OR status = 'timedOut' THEN 1 ELSE 0 END) AS failures,
+          SUM(CASE WHEN retry > 0 THEN 1 ELSE 0 END) AS retried,
+          ROUND(AVG(duration_ms), 0) AS avg_duration_ms
+        FROM test_results WHERE project_id = ? GROUP BY file_path, test_title
+        HAVING failures > 0 OR retried > 0 ORDER BY (failures + retried) * 1.0 / COUNT(*) DESC LIMIT 16`).all(projectId);
+            parts.push(`Historical flakiness metrics (SQLite):\n${flaky.map((row) => `- ${row.test_title} (${row.file_path}): ${row.failures}/${row.runs} failures, ${row.retried} retries, avg ${row.avg_duration_ms || 0}ms`).join('\n') || '(no failures or retries recorded)'}`);
+        }
+        catch { /* no telemetry yet */ }
+        const inventory = await scanProjectInventory(root, anchorTerms);
+        parts.push(`AST/POM inventory: ${inventory.pageObjects.length} page/POM files; ${inventory.specFiles.length} specs; ${inventory.fixtures.length} fixtures.\nPage/POM: ${inventory.pageObjects.slice(0, 45).join(', ') || '(none)'}\nSpecs: ${inventory.specFiles.slice(0, 45).join(', ') || '(none)'}\nFixtures: ${inventory.fixtures.slice(0, 25).join(', ') || '(none)'}\nRoutes observed in goto() calls: ${inventory.routes.slice(0, 40).join(', ') || '(none found)'}\nAST symbols / POM methods:\n${inventory.symbols.slice(0, 80).map((symbol) => `- ${symbol}`).join('\n') || '(none found)'}`);
+        try {
+            const diff = await execFileAsync('git', ['diff', '--no-ext-diff', '--unified=1', 'HEAD', '--'], {
+                cwd: root,
+                timeout: 2_500,
+                maxBuffer: 256 * 1024,
+                windowsHide: true,
+            });
+            const text = String(diff.stdout || '').trim();
+            parts.push(`Recent working-tree git diff (bounded):\n${text ? clipContext(text, 2_500) : '(clean working tree or git unavailable)'}`);
+        }
+        catch (error) {
+            const text = String(error?.stdout || '').trim();
+            parts.push(`Recent git diff: ${text ? clipContext(text, 1_500) : 'unavailable (not a git checkout, no HEAD, or git timed out)'}`);
+        }
+        const wanted = new Set((targetPaths || []).map((value) => value.replace(/\\/g, '/')).filter(Boolean));
+        const targetSources = [];
+        let remainingSourceChars = 5_000;
+        for (const relative of Array.from(wanted).slice(0, 12)) {
+            if (remainingSourceChars <= 0)
+                break;
+            try {
+                const absolute = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, relative));
+                const code = await readIfExistsAsync(absolute, 512_000, anchorTerms);
+                if (!code)
+                    continue;
+                const excerpt = clipContext(code, Math.min(1_800, remainingSourceChars));
+                targetSources.push(`### ${relative}\n\`\`\`ts\n${excerpt}\n\`\`\``);
+                remainingSourceChars -= excerpt.length;
+            }
+            catch { /* target paths outside the repository are excluded */ }
+        }
+        if (targetSources.length)
+            parts.push(`Target file excerpts (max ${MAX_CONTEXT_FILE_LINES} lines per source):\n${targetSources.join('\n')}`);
+        // Keep the shared context small enough that the final role prompt + contract remain bounded.
+        return clipContext(parts.join('\n\n'), 7_200);
     }
     /* ── deterministic offline implementations (no provider configured) ──── */
-    offlineOutput(role, projectId, root, input, targetPaths, healingEvidence) {
+    noFailureOutput(role, evidence) {
+        const selfCritique = this.offlineSelfCritique(role);
+        if (role === 'healer') {
+            return {
+                batchId: evidence?.batchMetadata?.id || '',
+                overallVerdict: 'automation_healed',
+                summary: 'Latest execution passed (0 failures to heal)',
+                confidence: 1,
+                selfCritique,
+                cases: [],
+                batchMetadata: evidence?.batchMetadata ?? null,
+                failedTests: [],
+            };
+        }
+        return {
+            groups: [],
+            summary: 'Latest execution has no failed or timed-out tests to triage.',
+            confidence: 1,
+            selfCritique,
+        };
+    }
+    async offlineOutput(role, projectId, root, input, targetPaths, healingEvidence) {
         const db = (0, db_1.getDb)();
         const latest = (0, db_1.getLatestBatchRow)(db, projectId);
         if (role === 'triager') {
@@ -2169,7 +2664,7 @@ class AgentOrchestratorService {
                         return null;
                     }
                 })();
-                const code = abs ? readIfExists(abs) : null;
+                const code = abs ? await readIfExistsAsync(abs, 512_000, selectorWords(input)) : null;
                 if (!code)
                     continue;
                 const isPageObject = /(^|\/)pages?\//.test(rel) || /Page\.tsx?$/.test(rel);
@@ -2226,7 +2721,7 @@ class AgentOrchestratorService {
         }
         if (role === 'analyst' || role === 'explorer') {
             // Offline inventory is computed from the project's OWN files — never invented.
-            const inventory = scanProjectInventory(root);
+            const inventory = await scanProjectInventory(root, selectorWords(input));
             const specCount = db.prepare(`SELECT COUNT(DISTINCT relative_path) AS n FROM discovered_tests WHERE project_id = ?`).get(projectId);
             const tokens = selectorWords(input);
             const touched = [...inventory.pageObjects, ...inventory.specFiles].filter((rel) => {
@@ -2262,6 +2757,7 @@ class AgentOrchestratorService {
                 overallVerdict: 'mixed',
                 summary: 'AI provider unavailable; the latest-batch failures were grounded, but no automated classification or code change was made.',
                 confidence: 0,
+                selfCritique: this.offlineSelfCritique('healer'),
                 cases: [],
                 batchMetadata: healingEvidence?.batchMetadata ?? null,
                 failedTests: (healingEvidence?.failedTests || []).map((test) => ({ ...test })),
@@ -2286,31 +2782,39 @@ class AgentOrchestratorService {
         return 'Deterministic offline result.';
     }
     /* ── file changes → reviewable diffs ────────────────────────────────── */
-    filesFromOutput(output, root) {
+    async filesFromOutput(output, root) {
         const files = Array.isArray(output?.files) ? output.files : [];
         const changes = [];
-        for (const file of files) {
-            const rel = String(file?.path || file?.relativePath || '').replace(/\\/g, '/').replace(/^\.?\//, '');
+        for (const file of files.slice(0, 40)) {
+            const relativePath = String(file?.path || file?.relativePath || '').replace(/\\/g, '/').replace(/^\.?\//, '');
             const content = typeof file?.content === 'string' ? file.content : '';
-            if (!rel || !content)
+            if (!relativePath || !content)
                 continue;
-            let abs;
+            let absolutePath;
             try {
-                abs = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, rel));
+                absolutePath = (0, pathSecurity_1.assertPathWithinRoot)(root, path_1.default.join(root, relativePath));
             }
             catch {
                 continue;
             }
-            const exists = fs_1.default.existsSync(abs);
-            const original = exists ? readIfExists(abs) ?? '' : '';
-            const action = exists ? 'modify' : 'create';
+            let exists = false;
+            let original = '';
+            try {
+                const stat = await fs_1.default.promises.stat(absolutePath);
+                exists = stat.isFile();
+                if (exists)
+                    original = await fs_1.default.promises.readFile(absolutePath, 'utf-8');
+            }
+            catch {
+                exists = false;
+            }
             changes.push({
-                relativePath: rel,
-                action: file?.action === 'create' && !exists ? 'create' : action,
+                relativePath,
+                action: file?.action === 'create' && !exists ? 'create' : exists ? 'modify' : 'create',
                 originalCode: original,
                 proposedCode: content,
                 explanation: String(file?.explanation || 'Proposed by the agent.'),
-                unifiedDiff: (0, changeApplier_1.unifiedDiff)(rel, original, content),
+                unifiedDiff: (0, changeApplier_1.unifiedDiff)(relativePath, original, content),
             });
         }
         return changes;

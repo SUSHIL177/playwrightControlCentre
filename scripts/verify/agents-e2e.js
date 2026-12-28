@@ -19,7 +19,28 @@ const root = path.join(__dirname, '..', '..', 'dist-electron');
 
 const ok = [];
 const fail = [];
+const agentQueueAcks = [];
 const check = (name, cond) => { (cond ? ok : fail).push(name); console.log(`${cond ? '✓' : '✗ FAIL'} ${name}`); };
+const terminalRunStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'awaiting_approval', 'applied', 'rejected']);
+const waitForAgentRun = async (agents, accepted, timeoutMs = 30_000) => {
+  const deadline = Date.now() + timeoutMs;
+  let latest = accepted;
+  while (Date.now() < deadline) {
+    latest = agents.getRun(accepted.projectId, accepted.runId);
+    if (terminalRunStatuses.has(latest.status)) return latest;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Agent run ${accepted.runId} did not finish within ${timeoutMs} ms (last status: ${latest.status}).`);
+};
+const runAgentToCompletion = async (agents, start) => {
+  const started = process.hrtime.bigint();
+  const accepted = start();
+  const ackMs = Number(process.hrtime.bigint() - started) / 1e6;
+  agentQueueAcks.push({ runId: accepted.runId, status: accepted.status, ackMs });
+  if (accepted.status !== 'queued') throw new Error(`Agent run ${accepted.runId} acknowledged as ${accepted.status}, expected queued.`);
+  const completed = await waitForAgentRun(agents, accepted);
+  return { ...completed, queueAckMs: ackMs, queueStatus: accepted.status };
+};
 const listZipEntries = (filePath) => {
   const archive = fs.readFileSync(filePath);
   const names = [];
@@ -117,14 +138,25 @@ const readZipEntry = (filePath, wantedName) => {
   check('contract carries the five mandated sections', ['## Role & Objective','## Input Contract','## Strict Guardrails','## Output JSON Schema','## Learned Project Memory'].every((s) => explorerMd.includes(s)));
   check('hub state exposes contract metadata without Markdown bodies or absolute paths', hub.contracts.length === 8 && hub.contracts.every((c) => c.role && c.title && c.relativePath && !Object.hasOwn(c, 'markdown') && !Object.hasOwn(c, 'absolutePath')));
   check('hub state exposes resolved agent configs separately', Object.keys(hub.configs).length === 8 && hub.configs.explorer.provider);
+  const staleStartedAt = new Date().toISOString();
+  const staleRun = { runId: 'AGENT-STALE-RECOVERY', projectId: 'p1', kind: 'single', roles: ['planner'], steps: [{ index: 0, role: 'planner', title: 'Planner', status: 'running', summary: '' }], status: 'running', startedAt: staleStartedAt, input: 'stale run fixture', pipelineStages: [{ id: 'grounding', status: 'running', startedAt: staleStartedAt }] };
+  db.prepare(`INSERT OR REPLACE INTO agent_runs (id, project_id, kind, roles, status, input, started_at, finished_at, result_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(staleRun.runId, 'p1', staleRun.kind, JSON.stringify(staleRun.roles), staleRun.status, staleRun.input, staleStartedAt, null, JSON.stringify(staleRun), staleStartedAt);
+  const interruptedCount = agents.interruptStaleRuns();
+  const recoveredRun = agents.getRun('p1', staleRun.runId);
+  check('startup stale-run recovery marks queued/running work interrupted and terminalizes stages', interruptedCount === 1 && recoveredRun.status === 'interrupted' && recoveredRun.steps[0].status === 'cancelled' && recoveredRun.pipelineStages[0].status === 'cancelled');
   const openedExplorerContract = agents.getContract('p1', 'explorer');
   check('opening one contract returns its Markdown on demand', openedExplorerContract.markdown.includes('## Role & Objective') && openedExplorerContract.role === 'explorer');
   const healerContractPath = path.join(proj, '.pacc/agents/healer.md');
   const healerContract = fs.readFileSync(healerContractPath, 'utf8');
-  check('optimized healer contract includes the forensic decision matrix and safe patch rules', ['## Forensic Decision Matrix (Optimized v2)', 'application_defect', 'stale_locator', 'strict_mode_collision', 'timing_sync', 'navigation_state', 'waitForTimeout', '{ force: true }'].every((term) => healerContract.includes(term)));
+  check('Elite v3 healer contract includes its forensic decision matrix and safe patch rules', ['## Elite v3 Specialist Mandate', '## Forensic Decision Matrix (Elite v3)', 'application_defect', 'stale_locator', 'strict_mode_collision', 'timing_sync', 'navigation_state', 'waitForTimeout', '{ force: true }'].every((term) => healerContract.includes(term)));
   fs.writeFileSync(healerContractPath, '# Legacy healer contract\nCustom rules that need replacement.\n');
   const resetHealerContract = agents.resetContract('p1', 'healer');
-  check('reset contract restores the optimized v2 healer contract for an existing project', resetHealerContract.markdown.includes('## Forensic Decision Matrix (Optimized v2)') && resetHealerContract.markdown.includes('strict_mode_collision') && !resetHealerContract.markdown.includes('Legacy healer contract') && fs.readFileSync(healerContractPath, 'utf8') === resetHealerContract.markdown);
+  check('reset contract restores the Elite v3 healer baseline for an existing project', resetHealerContract.markdown.includes('## Forensic Decision Matrix (Elite v3)') && resetHealerContract.markdown.includes('strict_mode_collision') && !resetHealerContract.markdown.includes('Legacy healer contract') && fs.readFileSync(healerContractPath, 'utf8') === resetHealerContract.markdown);
+  const explorerContractPath = path.join(proj, '.pacc/agents/explorer.md');
+  fs.writeFileSync(explorerContractPath, explorerMd.replace('## Learned Project Memory', '## Learned Project Memory\n\n- Keep checkout fixture storage isolated.'));
+  const contractUpgrade = await agents.upgradeAllContracts('p1');
+  check('Upgrade All Contracts writes Elite v3 baselines for all eight roles', contractUpgrade.upgraded === 8 && roles.every((role) => fs.readFileSync(path.join(proj, '.pacc/agents', `${role}.md`), 'utf8').includes('## Elite v3 Specialist Mandate')));
+  check('bulk contract upgrade preserves learned project memory', fs.readFileSync(explorerContractPath, 'utf8').includes('- Keep checkout fixture storage isolated.'));
   const tierConfigs = agents.getAgentConfigs().configs;
   check(
     'fast/frontier tier suggestions still differ by role',
@@ -133,9 +165,12 @@ const readZipEntry = (filePath, wantedName) => {
       /pro/.test(tierConfigs.generator.suggestedModel)
   );
 
-  const noFailureHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest batch' }, () => {});
+  const noFailureHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest batch' }, () => {}));
   const noFailureOutput = noFailureHeal.steps[0].output || {};
+  const noFailureQueueAck = agentQueueAcks.find((ack) => ack.runId === noFailureHeal.runId);
+  check('runAgent acknowledges a persisted queued run in under 50 ms', noFailureHeal.queueStatus === 'queued' && noFailureHeal.queueAckMs < 50 && noFailureQueueAck?.status === 'queued' && noFailureQueueAck.ackMs < 50);
   check('healer short-circuits on the latest passed batch with the required summary', noFailureHeal.status === 'completed' && noFailureOutput.summary === 'Latest execution passed (0 failures to heal)' && (noFailureOutput.cases || []).length === 0);
+  check('no-failure healer still reports a passing structured selfCritique', noFailureOutput.selfCritique?.passed === true && noFailureOutput.selfCritique.checks.length > 0);
   check('no-failure healer run still writes its audit PDF and report bundle', !!noFailureOutput.reportArtifacts && fs.existsSync(path.join(process.env.PACC_DATA_DIR, 'healing-reports', noFailureHeal.runId, noFailureOutput.reportArtifacts.pdfFileName)) && fs.existsSync(path.join(process.env.PACC_DATA_DIR, 'healing-reports', noFailureHeal.runId, noFailureOutput.reportArtifacts.bundleFileName)));
 
   // newest batch fails once
@@ -154,18 +189,20 @@ const readZipEntry = (filePath, wantedName) => {
   check('red scope returns only the newest batch failure', red.failures.length === 1 && red.failures[0].id === 'f-new');
   check('older-batch failure never leaks into the latest scope', !red.failures.some((f) => f.id === 'f-old'));
 
-  const single = await agents.runSingle({ projectId: 'p1', role: 'explorer', input: 'map the cart flow' }, () => {});
+  const single = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'explorer', input: 'map the cart flow' }, () => {}));
   check('offline single-agent run completes honestly', single.status === 'completed' && single.steps[0].provider === 'heuristic_offline' && single.steps[0].model === 'deterministic-project-analysis');
+  check('all offline role outputs include a passing structured selfCritique', single.steps[0].output?.selfCritique?.passed === true && single.steps[0].output.selfCritique.checks.length > 0);
+  check('offline pipeline records Grounding → Reasoning → Self-Critique → Verification → Report', ['grounding', 'reasoning', 'self_critique', 'verification', 'report'].every((id) => single.pipelineStages?.find((stage) => stage.id === id)?.status === 'completed'));
   check('explorer output names real project files', JSON.stringify(single.steps[0].output || {}).includes('tests/cart.spec.ts'));
   check('run is persisted to .pacc/runs', fs.existsSync(path.join(proj, '.pacc/runs', `${single.runId}.json`)));
 
-  const chain = await agents.runWorkflow({ projectId: 'p1', roles: ['triager','healer','reviewer'], input: 'recover the latest failing batch' }, () => {});
+  const chain = await runAgentToCompletion(agents, () => agents.runWorkflow({ projectId: 'p1', roles: ['triager','healer','reviewer'], input: 'recover the latest failing batch' }, () => {}));
   check('chained workflow runs all three roles in order', chain.steps.length === 3 && chain.roles.join(',') === 'triager,healer,reviewer');
   check('handoff context reaches downstream agents', chain.steps.every((s) => s.status === 'done'));
   const triagedTitles = (chain.steps[0].output?.groups || []).flatMap((group) => group.testTitles || []);
   check('triager uses latest-batch test_results rather than stale failure-analysis rows', String(chain.steps[0].output?.summary || '').includes('RUN-NEW2') && triagedTitles.includes('current checkout') && !triagedTitles.includes('stale checkout'));
 
-  const gen = await agents.runSingle({ projectId: 'p1', role: 'generator', input: 'add a coupon spec' }, () => {});
+  const gen = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'generator', input: 'add a coupon spec' }, () => {}));
   check('code agent without a provider fabricates nothing', (gen.steps[0].fileChanges || []).length === 0 && /provider|model|offline/i.test(gen.steps[0].summary || ''));
 
   const rejected = agents.reject({ projectId: 'p1', runId: chain.runId, feedback: 'Do not touch pages/ without a diff.' });
@@ -226,20 +263,29 @@ const readZipEntry = (filePath, wantedName) => {
             choices: [
               {
                 index: 0,
-                message: { role: 'assistant', content: '', reasoning: JSON.stringify({ summary: 'reasoned answer', confidence: 0.7 }) },
+                message: { role: 'assistant', content: '', reasoning: JSON.stringify({ findings: [], verdict: 'approve', summary: 'reasoned answer', confidence: 0.7, selfCritique: { passed: true, checks: ['evidence reviewed'], issuesFound: [], correctionsMade: [] } }) },
                 finish_reason: 'stop',
               },
             ],
           });
         }
         const allMessages = (payload.messages || []).map((message) => String(message.content || '')).join('\n');
+        const userMessage = (payload.messages || []).find((message) => message.role === 'user')?.content || '';
+        if (userMessage.includes('SELF-CRITIQUE PASS')) {
+          const candidateMarker = '## Candidate JSON to audit\n';
+          const candidateStart = userMessage.indexOf(candidateMarker) + candidateMarker.length;
+          const candidateEnd = userMessage.indexOf('\n\n## Required output schema', candidateStart);
+          if (candidateStart < candidateMarker.length || candidateEnd < 0) throw new Error('Self-critique fixture could not locate its candidate JSON.');
+          const candidate = JSON.parse(userMessage.slice(candidateStart, candidateEnd));
+          candidate.selfCritique = { passed: true, checks: ['grounded evidence reviewed', 'role guardrails audited'], issuesFound: [], correctionsMade: [] };
+          return streamReply(candidate);
+        }
         if (allMessages.includes('abort this mission now')) {
           signalAbortRequestStarted?.();
           setTimeout(() => { if (!res.destroyed) jsonReply({ summary: 'This response should be aborted.', confidence: 0.5 }); }, 500);
           return;
         }
-        if (allMessages.includes('Post-Run Self-Healing Patch Architect')) {
-          const userMessage = (payload.messages || []).find((message) => message.role === 'user')?.content || '';
+        if (allMessages.includes('Principal Autonomous Self-Healing Architect')) {
           const marker = '## Grounded latest-batch failure evidence (JSON)\n';
           const begin = userMessage.indexOf(marker);
           const end = userMessage.indexOf('\n## Project context', begin + marker.length);
@@ -278,10 +324,24 @@ const readZipEntry = (filePath, wantedName) => {
             cases,
           });
         }
-        if (req.url.startsWith('/reviewer')) {
-          return jsonReply({ findings: [], verdict: 'approve', summary: 'reviewed by the gateway', confidence: 0.8 });
+        if (userMessage.includes('DETERMINISTIC COMPILER CORRECTION')) {
+          return jsonReply({
+            files: [{ path: 'tests/generated.spec.ts', content: 'export const generated: string = "syntax fixed";\n', explanation: 'Corrected the deterministic TypeScript syntax diagnostic.' }],
+            summary: 'Compiler-corrected generated spec.', confidence: 0.9,
+            selfCritique: { passed: true, checks: ['compiler diagnostic fixed', 'role guardrails retained'], issuesFound: [], correctionsMade: ['replaced the invalid initializer'] },
+          });
         }
-        return jsonReply({ summary: 'global answer', confidence: 0.6, files: [] });
+        if (userMessage.includes('PACC transpile syntax fixture')) {
+          return jsonReply({
+            files: [{ path: 'tests/generated.spec.ts', content: 'export const generated = ;\n', explanation: 'Synthetic syntax-error fixture.' }],
+            summary: 'Generated fixture for compiler correction.', confidence: 0.8,
+            selfCritique: { passed: true, checks: ['grounded test output shape checked'], issuesFound: [], correctionsMade: [] },
+          });
+        }
+        if (req.url.startsWith('/reviewer')) {
+          return jsonReply({ findings: [], verdict: 'approve', summary: 'reviewed by the gateway', confidence: 0.8, selfCritique: { passed: true, checks: ['diff reviewed'], issuesFound: [], correctionsMade: [] } });
+        }
+        return jsonReply({ summary: 'global answer', confidence: 0.6, files: [], selfCritique: { passed: true, checks: ['grounded evidence checked'], issuesFound: [], correctionsMade: [] } });
       });
     });
     server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
@@ -307,7 +367,7 @@ const readZipEntry = (filePath, wantedName) => {
   check('inherited agents resolve to the global provider/model/base URL', Object.values(configs.configs).every((c) => c.effectiveProvider === 'openai-compatible' && c.effectiveModel === 'global-model-x' && c.effectiveBaseUrl === gwBase));
 
   llmRequests.length = 0;
-  const inheritedRun = await agents.runSingle({ projectId: 'p1', role: 'planner', input: 'plan it' }, () => {});
+  const inheritedRun = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'planner', input: 'plan it' }, () => {}));
   const inheritedCall = llmRequests[llmRequests.length - 1] || {};
   check('an agent run inherits the global model', inheritedCall.body?.model === 'global-model-x');
   check('an agent run hits the global Base URL', inheritedCall.url === '/v1/chat/completions');
@@ -318,10 +378,16 @@ const readZipEntry = (filePath, wantedName) => {
   check('saveAgentOverride pins only the chosen role', overridden.configs.generator.inherited === false && overridden.configs.generator.effectiveModel === 'override-model-y');
   check('the other agents keep inheriting the global model', overridden.configs.reviewer.inherited === true && overridden.configs.reviewer.effectiveModel === 'global-model-x');
   llmRequests.length = 0;
-  const overrideRun = await agents.runSingle({ projectId: 'p1', role: 'generator', input: 'write the spec' }, () => {});
+  const overrideRun = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'generator', input: 'write the spec' }, () => {}));
   check('an overridden agent calls its own model', llmRequests[llmRequests.length - 1]?.body?.model === 'override-model-y');
   check('the override run still uses the global gateway + key', llmRequests[llmRequests.length - 1]?.authorization === 'Bearer sk-agent-test');
   check('the override is reflected on the run step', overrideRun.steps[0].model === 'override-model-y');
+
+  llmRequests.length = 0;
+  const compilerRun = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'generator', input: 'PACC transpile syntax fixture' }, () => {}));
+  const correctionRequests = llmRequests.filter((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('DETERMINISTIC COMPILER CORRECTION')));
+  check('generator TypeScript is checked with ts.transpileModule and gets exactly one diagnostic-driven correction pass', compilerRun.status === 'awaiting_approval' && correctionRequests.length === 1 && compilerRun.steps[0].fileChanges?.[0]?.proposedCode.includes('syntax fixed') && compilerRun.pipelineStages?.find((stage) => stage.id === 'verification')?.status === 'completed');
+  check('compiler correction prompt includes TypeScript diagnostics and preserves selfCritique', /TS\d+/.test(String(correctionRequests[0]?.body?.messages?.find((message) => message.role === 'user')?.content || '')) && compilerRun.steps[0].output?.selfCritique?.passed === true);
 
   const reset = agents.saveAgentOverride('generator', { provider: 'inherit', model: 'inherit' });
   check('"Inherit Global Settings" clears the override', reset.configs.generator.inherited === true && reset.configs.generator.effectiveModel === 'global-model-x');
@@ -329,9 +395,9 @@ const readZipEntry = (filePath, wantedName) => {
   // A chained pipeline shows each role using its own resolved config.
   agents.saveAgentOverride('triager', { model: 'openrouter/free' });
   llmRequests.length = 0;
-  const chainRun = await agents.runWorkflow({ projectId: 'p1', roles: ['triager', 'reviewer'], input: 'recover' }, () => {});
+  const chainRun = await runAgentToCompletion(agents, () => agents.runWorkflow({ projectId: 'p1', roles: ['triager', 'reviewer'], input: 'recover' }, () => {}));
   const models = llmRequests.map((r) => r.body?.model);
-  check('a chain mixes overridden and inherited models per role', models[0] === 'openrouter/free' && models[1] === 'global-model-x');
+  check('a chain mixes overridden and inherited models per role across reasoning and critique passes', models[0] === 'openrouter/free' && models[1] === 'openrouter/free' && models[2] === 'global-model-x' && models[3] === 'global-model-x');
   check('the chain completes with both agents', chainRun.steps.length === 2 && chainRun.steps.every((s) => s.status === 'done'));
   agents.saveAgentOverride('triager', { provider: 'inherit', model: 'inherit' });
 
@@ -340,9 +406,9 @@ const readZipEntry = (filePath, wantedName) => {
     if (channel === 'agent:progress-event' && payload.phase === 'queued') cancelledRunId = payload.runId;
   });
   await abortRequestStarted;
-  const abortResult = agents.abortRun('p1', cancelledRunId);
-  const cancelledRun = await abortingRun;
-  check('active agent runs can be aborted during a provider request', abortResult.ok && cancelledRun.status === 'cancelled' && cancelledRun.steps[0].status === 'cancelled');
+  const abortResult = agents.cancelAgentRun('p1', cancelledRunId);
+  const cancelledRun = await waitForAgentRun(agents, abortingRun);
+  check('active agent runs can be cancelled during a provider request', abortingRun.status === 'queued' && abortResult.ok && cancelledRun.status === 'cancelled' && cancelledRun.steps[0].status === 'cancelled');
 
   // Targeted validation is isolated behind a deterministic npx shim; the LLM is a local mock gateway.
   const fakeBin = path.join(WORK, 'fake-bin');
@@ -358,12 +424,22 @@ const readZipEntry = (filePath, wantedName) => {
 
   llmRequests.length = 0;
   const successfulAgentEvents = [];
-  const successfulHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout failure' }, (channel, payload) => successfulAgentEvents.push({ channel, payload }));
+  const successfulHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout failure' }, (channel, payload) => successfulAgentEvents.push({ channel, payload })));
   const successfulHealingOutput = successfulHeal.steps[0].output || {};
   const successfulCase = successfulHealingOutput.cases?.[0] || {};
   const successfulHealerRequest = llmRequests.find((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('Grounded latest-batch failure evidence')));
   const healerPrompt = successfulHealerRequest?.body?.messages?.find((message) => message.role === 'user')?.content || '';
-  check('healer LLM prompt includes structured latest-batch error, stack and test metadata', /"batchMetadata"/.test(healerPrompt) && /"failedTests"/.test(healerPrompt) && /"error": "Timeout waiting for the Checkout button/.test(healerPrompt) && /"stack": "[^\"]*at CartPage\.goToCheckout/.test(healerPrompt) && /"duration": 1620/.test(healerPrompt));
+  const healerEvidenceMarker = '## Grounded latest-batch failure evidence (JSON)\n';
+  const healerEvidenceStart = healerPrompt.indexOf(healerEvidenceMarker) + healerEvidenceMarker.length;
+  const healerEvidenceEnd = healerPrompt.indexOf('\n## Project context', healerEvidenceStart);
+  let parsedHealerEvidence = null;
+  try {
+    if (healerEvidenceStart >= healerEvidenceMarker.length && healerEvidenceEnd > healerEvidenceStart) {
+      parsedHealerEvidence = JSON.parse(healerPrompt.slice(healerEvidenceStart, healerEvidenceEnd));
+    }
+  } catch { /* the assertion below reports a malformed/truncated JSON evidence block */ }
+  const firstHealerFailure = parsedHealerEvidence?.failedTests?.[0];
+  check('healer LLM prompt includes complete structured latest-batch error, stack and test metadata', healerPrompt.length <= 12_000 && parsedHealerEvidence?.batchMetadata?.id === 'RUN-NEW2' && firstHealerFailure?.error?.startsWith('Timeout waiting for the Checkout button') && firstHealerFailure?.stack?.includes('at CartPage.goToCheckout') && firstHealerFailure?.duration === 1620);
   check('healer prompt is compact: failing test block plus only referenced Page Object methods', /"specFileContents"/.test(healerPrompt) && /"pageObjectContents"/.test(healerPrompt) && /export class CartPage/.test(healerPrompt) && /async goToCheckout/.test(healerPrompt) && /async open/.test(healerPrompt) && !/transitive helper source was loaded/.test(healerPrompt));
   check('healer keeps at most the top 25 relevant stack frames and filters node_modules', (healerPrompt.match(/at (?:CartPage|Spec\.frame)/g) || []).length === 25 && !/node_modules\/playwright\/internal/.test(healerPrompt));
   const completedStages = ['inspect', 'diagnose', 'patch', 'validate', 'report'];
@@ -398,16 +474,26 @@ const readZipEntry = (filePath, wantedName) => {
     request.on('error', reject);
   });
   let bridgeEventText = '';
-  bridgeEvents.response.on('data', (chunk) => { bridgeEventText += chunk.toString('utf8'); });
+  let resolveBridgeEvents;
+  const bridgeEventsReceived = new Promise((resolve) => {
+    const timeout = setTimeout(() => resolve(false), 10_000);
+    resolveBridgeEvents = () => { clearTimeout(timeout); resolve(true); };
+    bridgeEvents.response.on('data', (chunk) => {
+      bridgeEventText += chunk.toString('utf8');
+      if (bridgeEventText.includes('"channel":"agent:progress-event"') && bridgeEventText.includes('"channel":"agent:stream-event"') && bridgeEventText.includes('"tokenCount"') && bridgeEventText.includes('"elapsedMs"')) {
+        resolveBridgeEvents();
+      }
+    });
+  });
   const bridgeRunResponse = await fetch(`http://127.0.0.1:${bridgePort}/api/rpc`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method: 'runAgent', args: [{ projectId: 'p1', role: 'planner', input: 'verify remote live event transport' }] }),
   });
   const bridgeRun = await bridgeRunResponse.json();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  const receivedAgentSse = await bridgeEventsReceived;
   bridgeEvents.request.destroy();
-  check('remote LocalBridge SSE delivers agent progress and live token events to browser clients', bridgeRun.ok === true && bridgeEventText.includes('"channel":"agent:progress-event"') && bridgeEventText.includes('"channel":"agent:stream-event"') && bridgeEventText.includes('"tokenCount"') && bridgeEventText.includes('"elapsedMs"'));
+  check('remote LocalBridge SSE delivers agent progress and live token events to browser clients', bridgeRun.ok === true && receivedAgentSse && bridgeEventText.includes('"channel":"agent:progress-event"') && bridgeEventText.includes('"channel":"agent:stream-event"') && bridgeEventText.includes('"tokenCount"') && bridgeEventText.includes('"elapsedMs"'));
   await new Promise((resolve) => bridge.server.close(resolve));
 
   // A second newest batch makes validation fail; every applied source change must roll back.
@@ -416,7 +502,7 @@ const readZipEntry = (filePath, wantedName) => {
   const sourceBeforeRollback = fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8');
   process.env.PACC_FAKE_NPX_EXIT_CODE = '1';
   const rolledBackEvents = [];
-  const rolledBackHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout timeout' }, (channel, payload) => rolledBackEvents.push({ channel, payload }));
+  const rolledBackHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal latest checkout timeout' }, (channel, payload) => rolledBackEvents.push({ channel, payload })));
   const rolledBackCase = rolledBackHeal.steps[0].output?.cases?.[0] || {};
   check('timedOut rows are included in latest-batch healing', rolledBackHeal.steps[0].output?.failedTests?.some((test) => test.title === 'checkout timed out' && test.duration === 120000));
   check('whitespace-normalized source snippets are uniquely matched before patching', /await {3}cartPage\.goToCheckout/.test(rolledBackCase.originalSnippet || '') && rolledBackCase.validationStatus === 'FAILED_ROLLED_BACK' && rolledBackEvents.some((event) => event.channel === 'agent:progress-event' && /whitespace-normalized grounded patch/.test(event.payload?.message || '')));
@@ -429,7 +515,7 @@ const readZipEntry = (filePath, wantedName) => {
   insTestResult.run('tr-new4', 'RUN-NEW4', 'p1', 'payment-api-down', 'application defect: checkout API outage', 'Cart > payment API outage', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, 'Checkout API returned 503.', 'at CartPage.open (pages/CartPage.ts:12:5)', null, null, null, '2026-11-23T10:01:00.000Z');
   const sourceBeforeApplicationDefect = fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8');
   const validationCountBeforeDefect = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
-  const applicationDefectHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest checkout outage' }, () => {});
+  const applicationDefectHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest checkout outage' }, () => {}));
   const applicationDefectCase = applicationDefectHeal.steps[0].output?.cases?.[0] || {};
   const validationCountAfterDefect = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
   check('application defects remain prominent and never edit or validate test code', applicationDefectCase.classification === 'application_defect' && applicationDefectCase.validationStatus === 'NOT_RUN' && applicationDefectCase.codeUpdatedInProject === false && /HTTP 503/.test(applicationDefectCase.applicationDefectDetails || '') && applicationDefectCase.targetFile === '' && applicationDefectCase.originalSnippet === '' && applicationDefectCase.replacementSnippet === '' && applicationDefectHeal.steps[0].output?.overallVerdict === 'application_defect' && fs.readFileSync(`${proj}/tests/cart.spec.ts`, 'utf8') === sourceBeforeApplicationDefect && validationCountAfterDefect === validationCountBeforeDefect);
@@ -448,7 +534,7 @@ const readZipEntry = (filePath, wantedName) => {
   insBatch.run('RUN-NEW5', 'p1', 'latest oversized diagnostics', 'full', 'staging', '["chromium"]', null, 'failed', 1, 0, 1, 0, 0, 0, '2026-11-24T10:00:00.000Z', '2026-11-24T10:02:00.000Z', 120000, '', '');
   insTestResult.run('tr-new5', 'RUN-NEW5', 'p1', 'giant-error', 'application defect: oversized checkout evidence', 'Cart > oversized checkout evidence', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, hugeError, hugeStack, null, null, null, '2026-11-24T10:01:00.000Z');
   llmRequests.length = 0;
-  const boundedEvidenceHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest large checkout failure' }, () => {});
+  const boundedEvidenceHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'classify the latest large checkout failure' }, () => {}));
   const boundedRequest = llmRequests.find((request) => (request.body?.messages || []).some((message) => String(message.content || '').includes('Grounded latest-batch failure evidence')));
   const boundedPrompt = boundedRequest?.body?.messages?.find((message) => message.role === 'user')?.content || '';
   check('healer prompt token budget bounds oversized error/stack payloads while retaining the latest case', boundedPrompt.length > 0 && boundedPrompt.length < 30_000 && boundedPrompt.includes('application defect: oversized checkout evidence') && boundedPrompt.includes('Checkout API returned 503') && boundedEvidenceHeal.steps[0].output?.batchId === 'RUN-NEW5');
@@ -459,7 +545,7 @@ const readZipEntry = (filePath, wantedName) => {
   insTestResult.run('tr-new6-auto', 'RUN-NEW6', 'p1', 'cart-auto', 'current checkout', 'Cart > current checkout', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 1620, 0, 'Timeout waiting for the Checkout button.', forensicStack, null, null, null, '2026-11-25T10:01:00.000Z');
   insTestResult.run('tr-new6-app', 'RUN-NEW6', 'p1', 'payment-outage', 'application defect: payment outage', 'Cart > payment outage', `${proj}/tests/cart.spec.ts`, `${proj}/tests`, 'chromium', 'failed', 2100, 0, 'Checkout API returned 503.', 'at CartPage.open (pages/CartPage.ts:12:5)', null, null, null, '2026-11-25T10:01:01.000Z');
   const validationCountBeforeMixed = fs.readFileSync(process.env.PACC_NPX_ARGS_FILE, 'utf8').trim().split(/\r?\n/).filter(Boolean).length;
-  const mixedHeal = await agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal the latest mixed checkout failures' }, () => {});
+  const mixedHeal = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'healer', input: 'heal the latest mixed checkout failures' }, () => {}));
   const mixedOutput = mixedHeal.steps[0].output || {};
   const mixedAppCase = mixedOutput.cases?.find((entry) => entry.classification === 'application_defect') || {};
   const mixedAutomationCase = mixedOutput.cases?.find((entry) => entry.classification === 'automation_script_issue') || {};
@@ -469,19 +555,15 @@ const readZipEntry = (filePath, wantedName) => {
 
   // Reasoning-only replies must survive the agent JSON parser.
   settingsService.saveSettings({ ...settingsService.getSettings(), ai: { ...settingsService.getSettings().ai, baseUrl: `${gwBase.replace(/\/v1$/, '')}/reasoning/v1` } });
-  const reasoningRun = await agents.runSingle({ projectId: 'p1', role: 'reviewer', input: 'review' }, () => {});
+  const reasoningRun = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'reviewer', input: 'review' }, () => {}));
   check('reasoning-only content is accepted inside a pipeline', reasoningRun.status === 'completed' && reasoningRun.steps[0].summary === 'reasoned answer');
   check('the resolved OpenRouter model is recorded on the step', reasoningRun.steps[0].model === 'meta-llama/llama-3.3-70b-instruct');
 
   // OpenRouter-style HTTP 200 error bodies surface as the step failure reason.
   settingsService.saveSettings({ ...settingsService.getSettings(), ai: { ...settingsService.getSettings().ai, baseUrl: `${gwBase.replace(/\/v1$/, '')}/inband/v1` } });
-  let inBandError = null;
-  try {
-    await agents.runSingle({ projectId: 'p1', role: 'reviewer', input: 'review' }, () => {});
-  } catch (err) {
-    inBandError = err;
-  }
-  check('an in-band gateway error is surfaced by the agent pipeline', inBandError && /Upstream provider returned 503/.test(String(inBandError.message || inBandError)));
+  const inBandRun = await runAgentToCompletion(agents, () => agents.runSingle({ projectId: 'p1', role: 'reviewer', input: 'review' }, () => {}));
+  const inBandError = inBandRun.steps[0]?.error || '';
+  check('an in-band gateway error is persisted on the failed background run', inBandRun.status === 'failed' && /Upstream provider returned 503/.test(inBandError));
 
   gateway.server.close();
 

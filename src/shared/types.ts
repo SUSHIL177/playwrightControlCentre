@@ -867,11 +867,19 @@ export interface AgentHealingCase {
 }
 
 /** Strict LLM response plus deterministic validation and report metadata. */
+export interface AgentSelfCritique {
+  passed: boolean;
+  checks: string[];
+  issuesFound: string[];
+  correctionsMade: string[];
+}
+
 export interface AgentHealingOutput {
   batchId: string;
   overallVerdict: HealerVerdict;
   summary: string;
   confidence: number;
+  selfCritique: AgentSelfCritique;
   cases: AgentHealingCase[];
   /** Grounded latest-execution evidence included in the healer prompt/report. */
   batchMetadata?: Record<string, unknown> | null;
@@ -927,7 +935,19 @@ export interface AgentRunStep {
   error?: string;
 }
 
-export type AgentRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'awaiting_approval' | 'applied' | 'rejected';
+export type AgentRunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'awaiting_approval' | 'applied' | 'rejected';
+
+export type AgentPipelineStageId = 'grounding' | 'reasoning' | 'self_critique' | 'verification' | 'report';
+export type AgentPipelineStageStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
+
+export interface AgentPipelineStageSnapshot {
+  id: AgentPipelineStageId;
+  status: AgentPipelineStageStatus;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  message?: string;
+}
 
 export type AgentMissionStageId = 'inspect' | 'diagnose' | 'patch' | 'validate' | 'report';
 export type AgentMissionStageStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
@@ -951,6 +971,8 @@ export interface AgentRunResult {
   startedAt: string;
   finishedAt?: string;
   input: string;
+  /** Generic Ground → Reason → Critique → Verify → Report timeline for every run. */
+  pipelineStages?: AgentPipelineStageSnapshot[];
   /** Five-stage healer mission timeline, persisted with the run for post-run review. */
   missionStages?: AgentMissionStageSnapshot[];
   appliedFiles?: string[];
@@ -1002,6 +1024,11 @@ export interface AgentProgressEvent {
   stageStartedAt?: string;
   stageFinishedAt?: string;
   stageDurationMs?: number;
+  pipelineStageId?: AgentPipelineStageId;
+  pipelineStageStatus?: AgentPipelineStageStatus;
+  pipelineStageStartedAt?: string;
+  pipelineStageFinishedAt?: string;
+  pipelineStageDurationMs?: number;
   /** Validation streams preserve the originating child-process pipe. */
   outputStream?: 'stdout' | 'stderr';
   retryAttempt?: number;
@@ -1019,6 +1046,7 @@ export interface AgentStreamEvent {
   provider: string;
   model: string;
   attempt: number;
+  pipelineStageId?: AgentPipelineStageId;
   timestamp: string;
 }
 

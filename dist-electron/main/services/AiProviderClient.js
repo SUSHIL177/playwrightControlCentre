@@ -43,8 +43,8 @@ async function readBody(resp) {
         return JSON.stringify(await anyResp.json());
     return '';
 }
-/** Consume data-only SSE frames from OpenAI-compatible and Gemini streaming endpoints. */
-async function forEachSseData(resp, onData) {
+/** Consume SSE frames with a reset-on-every-byte idle watchdog for all streamed providers. */
+async function forEachSseData(resp, onData, watchdog = {}) {
     const reader = resp.body?.getReader();
     const dispatchFrame = (frame) => {
         const data = frame
@@ -74,11 +74,41 @@ async function forEachSseData(resp, onData) {
         return;
     }
     const decoder = new TextDecoder();
+    const idleTimeoutMs = Math.max(1, watchdog.idleTimeoutMs ?? 30_000);
     let buffer = '';
     let keepReading = true;
+    const readWithIdleWatchdog = () => new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled)
+                return;
+            settled = true;
+            try {
+                watchdog.onIdleTimeout?.();
+            }
+            catch { /* cancellation is best effort */ }
+            const error = new Error(`AI stream received no bytes for ${idleTimeoutMs} ms.`);
+            error.name = 'TimeoutError';
+            error.code = 'AI_STREAM_IDLE_TIMEOUT';
+            reject(error);
+        }, idleTimeoutMs);
+        reader.read().then((result) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+        }, (error) => {
+            if (settled)
+                return;
+            settled = true;
+            clearTimeout(timer);
+            reject(error);
+        });
+    });
     try {
         while (keepReading) {
-            const { value, done } = await reader.read();
+            const { value, done } = await readWithIdleWatchdog();
             buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
             const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
             const frames = normalized.split('\n\n');
@@ -170,7 +200,7 @@ async function chatCompletion(request) {
                 }
                 if (typeof data?.candidates?.[0]?.finishReason === 'string')
                     finishReason = data.candidates[0].finishReason;
-            });
+            }, { idleTimeoutMs: request.streamIdleTimeoutMs, onIdleTimeout: request.onStreamIdleTimeout });
         }
         else {
             const body = await readBody(resp);
@@ -295,7 +325,7 @@ async function chatCompletion(request) {
             const usage = Number(data?.usage?.completion_tokens);
             if (Number.isFinite(usage) && usage >= 0)
                 completionTokens = usage;
-        });
+        }, { idleTimeoutMs: request.streamIdleTimeoutMs, onIdleTimeout: request.onStreamIdleTimeout });
         if (!text.trim()) {
             throw new AiProviderError(`${(0, aiProviders_1.normalizeBaseUrl)(endpoint.baseUrl)} answered HTTP ${resp.status} for ${resolvedModel} but the SSE stream contained no text.`, resp.status, endpoint.provider);
         }

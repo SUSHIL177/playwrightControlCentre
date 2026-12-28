@@ -106,6 +106,8 @@ export const IPC = {
   AGENT_RUN: 'agent:run',
   AGENT_RUN_WORKFLOW: 'agent:run-workflow',
   AGENT_ABORT: 'agent:abort',
+  AGENT_CANCEL: 'agent:cancel',
+  AGENT_UPGRADE_ALL_CONTRACTS: 'agent:upgrade-all-contracts',
   AGENT_RESET_CONTRACT: 'agent:reset-contract',
   AGENT_APPROVE: 'agent:approve',
   AGENT_REJECT: 'agent:reject',

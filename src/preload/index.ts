@@ -155,6 +155,8 @@ const controlCenterAPI = {
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONTRACT, projectId, role, markdown),
   resetAgentContract: (projectId: string, role: AgentRole): Promise<AgentContract> =>
     ipcRenderer.invoke(IPC.AGENT_RESET_CONTRACT, projectId, role),
+  upgradeAgentContracts: (projectId: string): Promise<{ upgraded: number; files: string[] }> =>
+    ipcRenderer.invoke(IPC.AGENT_UPGRADE_ALL_CONTRACTS, projectId),
   saveAgentConfig: (config: AgentRoleConfig): Promise<Record<string, AgentRoleConfig>> =>
     ipcRenderer.invoke(IPC.AGENT_SAVE_CONFIG, config),
   /** Global engine + per-role resolved configs (inheritance applied). */
@@ -167,6 +169,8 @@ const controlCenterAPI = {
     ipcRenderer.invoke(IPC.AGENT_RUN_WORKFLOW, request),
   abortAgentRun: (projectId: string, runId: string): Promise<{ ok: boolean; message: string }> =>
     ipcRenderer.invoke(IPC.AGENT_ABORT, projectId, runId),
+  cancelAgentRun: (projectId: string, runId: string): Promise<{ ok: boolean; message: string }> =>
+    ipcRenderer.invoke(IPC.AGENT_CANCEL, projectId, runId),
   approveAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>
     ipcRenderer.invoke(IPC.AGENT_APPROVE, request),
   rejectAgentRun: (request: AgentDecisionRequest): Promise<AgentDecisionResult> =>

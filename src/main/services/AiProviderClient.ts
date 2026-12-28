@@ -1,3 +1,4 @@
+import type { ReadableStreamReadResult } from 'node:stream/web';
 import {
   AIProviderSettings,
   AiConnectionTest,
@@ -39,6 +40,9 @@ export interface ChatCompletionRequest {
   signal?: AbortSignal;
   /** When supplied, request SSE and forward each text delta as it arrives. */
   onTokenChunk?: (chunk: string) => void;
+  /** Resettable raw-byte idle watchdog for streamed responses (defaults to 30 seconds). */
+  streamIdleTimeoutMs?: number;
+  onStreamIdleTimeout?: () => void;
 }
 
 export interface ChatCompletionResult {
@@ -97,8 +101,12 @@ async function readBody(resp: Response): Promise<string> {
   return '';
 }
 
-/** Consume data-only SSE frames from OpenAI-compatible and Gemini streaming endpoints. */
-async function forEachSseData(resp: Response, onData: (data: string) => boolean | void): Promise<void> {
+/** Consume SSE frames with a reset-on-every-byte idle watchdog for all streamed providers. */
+async function forEachSseData(
+  resp: Response,
+  onData: (data: string) => boolean | void,
+  watchdog: { idleTimeoutMs?: number; onIdleTimeout?: () => void } = {}
+): Promise<void> {
   const reader = resp.body?.getReader();
   const dispatchFrame = (frame: string): boolean => {
     const data = frame
@@ -125,11 +133,35 @@ async function forEachSseData(resp: Response, onData: (data: string) => boolean 
   }
 
   const decoder = new TextDecoder();
+  const idleTimeoutMs = Math.max(1, watchdog.idleTimeoutMs ?? 30_000);
   let buffer = '';
   let keepReading = true;
+  const readWithIdleWatchdog = () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { watchdog.onIdleTimeout?.(); } catch { /* cancellation is best effort */ }
+      const error: any = new Error(`AI stream received no bytes for ${idleTimeoutMs} ms.`);
+      error.name = 'TimeoutError';
+      error.code = 'AI_STREAM_IDLE_TIMEOUT';
+      reject(error);
+    }, idleTimeoutMs);
+    reader.read().then((result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    }, (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
   try {
     while (keepReading) {
-      const { value, done } = await reader.read();
+      const { value, done } = await readWithIdleWatchdog();
       buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
       const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
       const frames = normalized.split('\n\n');
@@ -217,7 +249,7 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
           request.onTokenChunk?.(chunk);
         }
         if (typeof data?.candidates?.[0]?.finishReason === 'string') finishReason = data.candidates[0].finishReason;
-      });
+      }, { idleTimeoutMs: request.streamIdleTimeoutMs, onIdleTimeout: request.onStreamIdleTimeout });
     } else {
       const body = await readBody(resp);
       let data: any = null;
@@ -334,7 +366,7 @@ export async function chatCompletion(request: ChatCompletionRequest): Promise<Ch
       if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason;
       const usage = Number(data?.usage?.completion_tokens);
       if (Number.isFinite(usage) && usage >= 0) completionTokens = usage;
-    });
+    }, { idleTimeoutMs: request.streamIdleTimeoutMs, onIdleTimeout: request.onStreamIdleTimeout });
     if (!text.trim()) {
       throw new AiProviderError(
         `${normalizeBaseUrl(endpoint.baseUrl)} answered HTTP ${resp.status} for ${resolvedModel} but the SSE stream contained no text.`,
