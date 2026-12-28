@@ -8,7 +8,7 @@ const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
 const child_process_1 = require("child_process");
 const util_1 = require("util");
-const typescript_legacy_1 = __importDefault(require("typescript-legacy"));
+const typescript_1 = __importDefault(require("typescript"));
 const crypto_1 = require("crypto");
 const tree_kill_1 = __importDefault(require("tree-kill"));
 const db_1 = require("../database/db");
@@ -848,14 +848,17 @@ async function scanProjectInventory(root, anchors = []) {
                 continue;
             for (const match of code.matchAll(/goto\(\s*['"`]([^'"`]+)['"`]/g))
                 routes.add(match[1]);
-            const source = typescript_legacy_1.default.createSourceFile(relative, code, typescript_legacy_1.default.ScriptTarget.Latest, true, /\.tsx?$/.test(relative) ? typescript_legacy_1.default.ScriptKind.TSX : typescript_legacy_1.default.ScriptKind.TS);
+            const source = typescript_1.default.createSourceFile(relative, code, typescript_1.default.ScriptTarget.Latest, true, /\.tsx?$/.test(relative) ? typescript_1.default.ScriptKind.TSX : typescript_1.default.ScriptKind.TS);
             const visit = (node) => {
-                if (typescript_legacy_1.default.isClassDeclaration(node) && node.name) {
-                    const methods = node.members.filter(typescript_legacy_1.default.isMethodDeclaration).map((method) => method.name && typescript_legacy_1.default.isIdentifier(method.name) ? method.name.text : '').filter(Boolean);
+                if (typescript_1.default.isClassDeclaration(node) && node.name) {
+                    const methods = node.members
+                        .filter((member) => typescript_1.default.isMethodDeclaration(member))
+                        .map((method) => typescript_1.default.isMethodDeclaration(method) && method.name && typescript_1.default.isIdentifier(method.name) ? method.name.text : '')
+                        .filter(Boolean);
                     symbols.add(`class ${node.name.text}${methods.length ? ` { ${methods.slice(0, 18).join(', ')} }` : ''} — ${relative}`);
                 }
-                else if ((typescript_legacy_1.default.isFunctionDeclaration(node) || typescript_legacy_1.default.isInterfaceDeclaration(node) || typescript_legacy_1.default.isTypeAliasDeclaration(node)) && node.name) {
-                    symbols.add(`${typescript_legacy_1.default.SyntaxKind[node.kind].replace('Declaration', '').toLowerCase()} ${node.name.text} — ${relative}`);
+                else if ((typescript_1.default.isFunctionDeclaration(node) || typescript_1.default.isInterfaceDeclaration(node) || typescript_1.default.isTypeAliasDeclaration(node)) && node.name) {
+                    symbols.add(`${typescript_1.default.SyntaxKind[node.kind].replace('Declaration', '').toLowerCase()} ${node.name.text} — ${relative}`);
                 }
                 node.forEachChild(visit);
             };
@@ -1921,25 +1924,25 @@ class AgentOrchestratorService {
         }
         const diagnostics = [];
         for (const candidate of candidates) {
-            const result = typescript_legacy_1.default.transpileModule(candidate.source, {
+            const result = typescript_1.default.transpileModule(candidate.source, {
                 fileName: candidate.filePath,
                 reportDiagnostics: true,
                 compilerOptions: {
-                    target: typescript_legacy_1.default.ScriptTarget.ES2022,
-                    module: typescript_legacy_1.default.ModuleKind.ESNext,
-                    jsx: typescript_legacy_1.default.JsxEmit.ReactJSX,
+                    target: typescript_1.default.ScriptTarget.ES2022,
+                    module: typescript_1.default.ModuleKind.ESNext,
+                    jsx: typescript_1.default.JsxEmit.ReactJSX,
                     isolatedModules: true,
                     noEmit: true,
                 },
             });
             for (const diagnostic of result.diagnostics || []) {
-                if (diagnostic.category !== typescript_legacy_1.default.DiagnosticCategory.Error)
+                if (diagnostic.category !== typescript_1.default.DiagnosticCategory.Error)
                     continue;
                 const location = diagnostic.file && diagnostic.start !== undefined
                     ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start)
                     : null;
                 const line = location ? `:${location.line + 1}:${location.character + 1}` : '';
-                diagnostics.push(`${candidate.filePath}${line}: TS${diagnostic.code} ${typescript_legacy_1.default.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
+                diagnostics.push(`${candidate.filePath}${line}: TS${diagnostic.code} ${typescript_1.default.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
             }
             if (/\bwaitForTimeout\s*\(/.test(candidate.source))
                 diagnostics.push(`${candidate.filePath}: PACC-VERIFY waitForTimeout is forbidden; use observable Playwright synchronization.`);
